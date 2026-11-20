@@ -14,12 +14,17 @@ documented assumption.
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from terno_agent.core.exceptions import ToolError
 from terno_agent.core.tool import ToolSchema
+
+# Subagents running in parallel may each call ask_user; the user answers one
+# question card at a time, so the callback is never entered twice at once.
+_ASK_LOCK = threading.Lock()
 
 
 @dataclass(slots=True, frozen=True)
@@ -138,7 +143,8 @@ class AskUserTool:
 
     def run(self, **kwargs: Any) -> str:
         questions = _parse_questions(kwargs.get("questions"))
-        answers = self.ask_callback(questions)
+        with _ASK_LOCK:
+            answers = self.ask_callback(questions)
         if len(answers) != len(questions):
             raise ToolError(
                 f"ask_user callback returned {len(answers)} answers for "

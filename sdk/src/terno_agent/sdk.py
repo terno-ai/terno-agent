@@ -14,6 +14,7 @@ values fall back to environment variables and `.env` files.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -80,6 +81,7 @@ class Agent:
         is_org_admin: bool | None = None,
         session_id: str | None = None,
         extra_skills: "list[Skill] | None" = None,
+        tool_thread_cleanup: Callable[[], None] | None = None,
     ) -> None:
         self.config = config or _build_config(
             api_key=api_key,
@@ -111,6 +113,7 @@ class Agent:
             task_store=task_store,
             permission_policy=permission_policy,
             extra_skills=extra_skills,
+            tool_thread_cleanup=tool_thread_cleanup,
         )
         self._closed = False
 
@@ -151,6 +154,7 @@ class Agent:
         sandbox: "Sandbox | None" = None,
         task_store: "TaskStore | None" = None,
         extra_skills: "list[Skill] | None" = None,
+        tool_thread_cleanup: Callable[[], None] | None = None,
     ) -> Agent:
         """Build an `Agent` from an explicit `Config`.
 
@@ -169,6 +173,9 @@ class Agent:
 
         Pass ``extra_skills`` to add host-built skills that are not read from
         disk; they are not filtered by ``skill_allowlist``.
+
+        Pass ``tool_thread_cleanup`` to run a callable in each worker thread
+        after a parallel tool call (e.g. ``django.db.connections.close_all``).
         """
         return cls(
             config=config,
@@ -182,6 +189,7 @@ class Agent:
             sandbox=sandbox,
             task_store=task_store,
             extra_skills=extra_skills,
+            tool_thread_cleanup=tool_thread_cleanup,
         )
 
     # ----- Inference --------------------------------------------------------- #
