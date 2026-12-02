@@ -21,8 +21,7 @@ import contextvars
 import json
 import sys
 from collections.abc import Callable, Iterable
-from concurrent.futures import Future, ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 
 from terno_agent.core.cancel import CancelToken
@@ -56,7 +55,10 @@ from terno_agent.core.messages import (
 )
 from terno_agent.core.parallel import (
     EventGate,
+    parent_call_id,
+    enter_call,
     enter_gate,
+    exit_call,
     exit_gate,
     is_parallel_safe,
     route_event,
@@ -290,15 +292,17 @@ class BaseAgent:
         return groups
 
     def _run_parallel_group(self, group: list[ToolCall]) -> list[ToolResult]:
-        """Run ``group`` on a thread pool; report it as if it ran in order.
+        """Run ``group`` on a thread pool, reporting each call as it happens.
 
         Hooks run first, on this thread, so permission prompts never race.
-        Each worker's events go through its own :class:`EventGate`, and this
-        thread walks the calls in order: emit the call, release its gate,
-        wait for its result, emit the result. The host therefore sees exactly
-        the event sequence of a sequential run, while the calls themselves
-        overlap. A cancel stops waiting at once; workers still running finish
-        or notice the cancel token on their own.
+        Then every call starts, and the host gets a ``ToolCallEvent`` for each
+        of them at once, in call order. Each ``ToolResultEvent`` follows the
+        moment its call finishes, in the order the calls finish, preceded by
+        whatever the call emitted while it ran (held by its
+        :class:`EventGate`, so two calls' events never interleave). All host
+        events are emitted from this thread. The returned results keep the
+        calls' order. A cancel stops waiting at once; workers still running
+        finish or notice the cancel token on their own.
         """
         prepared = []
         for tc in group:
@@ -311,38 +315,38 @@ class BaseAgent:
             thread_name_prefix=f"{self.name}-tool",
         )
         try:
-            futures = []
-            for tc, (tool, early), gate in zip(group, prepared, gates, strict=True):
-                if early is not None:
-                    futures.append(None)
-                    continue
-                # Carry the caller's context (log fields, an enclosing gate)
-                # into the worker thread.
-                ctx = contextvars.copy_context()
-                futures.append(executor.submit(ctx.run, self._run_in_worker, tc, tool, gate))
+            running: dict = {}
+            for i, (tc, (tool, early), gate) in enumerate(zip(group, prepared, gates, strict=True)):
+                if early is None:
+                    # Carry the caller's context (log fields, an enclosing
+                    # gate) into the worker thread.
+                    ctx = contextvars.copy_context()
+                    running[executor.submit(ctx.run, self._run_in_worker, tc, tool, gate)] = i
 
-            results: list[ToolResult] = []
-            for tc, (_tool, early), gate, future in zip(
-                group, prepared, gates, futures, strict=True
-            ):
+            for tc in group:
                 self._emit(ToolCallEvent(agent=self.name, call=tc))
-                gate.go_live()
-                result = early if future is None else self._await_result(future)
-                self._emit(ToolResultEvent(agent=self.name, result=result))
-                results.append(result)
+
+            results: list[ToolResult | None] = [None] * len(group)
+            for i, (_tool, early) in enumerate(prepared):
+                if early is not None:
+                    results[i] = early
+                    self._emit(ToolResultEvent(agent=self.name, result=early))
+
+            pending = set(running)
+            while pending:
+                done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                for future in sorted(done, key=running.__getitem__):
+                    i = running[future]
+                    result = future.result()
+                    gates[i].go_live()
+                    results[i] = result
+                    self._emit(ToolResultEvent(agent=self.name, result=result))
+                self.cancel_token.check()
             return results
         finally:
             # Normal exit: every future is done. On cancel/error: don't block
             # on stragglers, and drop calls that have not started yet.
             executor.shutdown(wait=False, cancel_futures=True)
-
-    def _await_result(self, future: Future) -> ToolResult:
-        """Wait for a worker, but notice a cancel even if its tool is stuck."""
-        while True:
-            try:
-                return future.result(timeout=0.25)
-            except FutureTimeout:
-                self.cancel_token.check()
 
     def _run_in_worker(self, tc: ToolCall, tool: Tool, gate: EventGate) -> ToolResult:
         token = enter_gate(gate)
@@ -395,6 +399,9 @@ class BaseAgent:
         tool = tool or self.tools.get(tc.name)
         if tool is None:
             return ToolResult(call_id=tc.id, content=f"Unknown tool: {tc.name}", is_error=True)
+        # Everything the tool emits (a subagent's events) is tagged with the
+        # outermost call it runs inside; see ``_emit``.
+        token = enter_call(self, tc.id)
         try:
             output = tool.run(**tc.arguments)
             return ToolResult(call_id=tc.id, content=self._limit(tc, output), is_error=False)
@@ -406,6 +413,8 @@ class BaseAgent:
             return ToolResult(call_id=tc.id, content=self._limit(tc, str(exc)), is_error=True)
         except Exception as exc:  # pragma: no cover - defensive
             return ToolResult(call_id=tc.id, content=f"Unhandled tool error: {exc}", is_error=True)
+        finally:
+            exit_call(token)
 
     def _limit(self, tc: ToolCall, text: str) -> str:
         if self.tool_output_limiter is None or not isinstance(text, str):
@@ -415,8 +424,13 @@ class BaseAgent:
     def _emit(self, event) -> None:
         if self.on_event is None:
             return
-        # Inside a parallel worker (e.g. a subagent run by spawn_agent), hold
-        # the event until the loop reaches that call; see core/parallel.py.
+        # Emitted from inside a tool call (a subagent run by spawn_agent):
+        # tell the host which call it belongs to.
+        parent = parent_call_id(self)
+        if parent is not None and getattr(event, "parent_call_id", "") is None:
+            event.parent_call_id = parent
+        # Inside a parallel worker, hold the event until that call finishes;
+        # see core/parallel.py.
         if route_event(self.on_event, event):
             return
         try:

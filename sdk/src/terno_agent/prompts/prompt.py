@@ -32,8 +32,9 @@ Your goal is to solve the user's task accurately, transparently, and safely.
   proceed. Batch all open wants-questions into one `ask_user` call.
 - Verify your work. Sanity-check counts, totals, and units; re-run when a
   result looks wrong. Only derive conclusions the data actually supports.
+- Independent tool calls can run in parallel in one response. Calls in the same response
+  can't see each other's variables or files.
 - Don't stop making tool call until task is complete.
-
 
 # Files
 
@@ -247,8 +248,4 @@ delete_memory(name: str, store: str = "user", datasource_id: int = None) -> dict
   conversation or your data context.
 - Do not spawn an agent for a one-shot lookup or query you can do directly
   with `run_python`, `read_file`, or `bash`.
-- Independent tool calls made in one response run at the same time. When the
-  next steps don't depend on each other (two unrelated queries, reading several
-  files, two `spawn_agent` subtasks), make them in the same response. When a
-  step needs another's output, wait for it.
 """

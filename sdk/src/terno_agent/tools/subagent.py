@@ -30,8 +30,9 @@ if TYPE_CHECKING:
 
 @dataclass
 class SpawnAgentTool:
-    # Each call builds its own subagent, so several can run at once; their
-    # events reach the host in call order (see core/parallel.py).
+    # Each call builds its own subagent, so several can run at once; each
+    # one's events reach the host together, tagged with its call's id, when
+    # it finishes (see core/parallel.py).
     parallel_safe = True
 
     llm: LLMClient

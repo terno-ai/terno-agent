@@ -75,25 +75,40 @@ def test_parallel_safe_calls_overlap_and_keep_order():
     assert _results(agent) == [("c0", "c0 slept"), ("c1", "c1 slept"), ("c2", "c2 slept")]
 
 
-def test_events_are_reported_in_call_order_even_if_later_calls_finish_first():
+def _timeline(events, t0):
+    out = []
+    for e, t in events:
+        if isinstance(e, ToolCallEvent):
+            out.append(("call", e.call.id, t - t0))
+        elif isinstance(e, ToolResultEvent):
+            out.append(("result", e.result.call_id, t - t0))
+    return out
+
+
+def test_all_calls_are_reported_at_once_and_results_as_they_finish():
     events = []
     tool = _SleepTool()
     agent = BaseAgent(
-        _OneShotLLM(_calls("sleep", 0.3, 0.05)), "p", [tool], on_event=events.append
+        _OneShotLLM(_calls("sleep", 0.5, 0.05, 0.2)),
+        "p",
+        [tool],
+        on_event=lambda e: events.append((e, time.monotonic())),
     )
+    t0 = time.monotonic()
     agent.run("go")
+    seq = _timeline(events, t0)
 
-    seq = [
-        (type(e).__name__, e.call.id if isinstance(e, ToolCallEvent) else e.result.call_id)
-        for e in events
-        if isinstance(e, ToolCallEvent | ToolResultEvent)
+    # Every call is announced before any result, in call order, right away.
+    assert [(k, cid) for k, cid, _ in seq[:3]] == [("call", "c0"), ("call", "c1"), ("call", "c2")]
+    assert all(t < 0.05 for _, _, t in seq[:3])
+    # Results arrive in the order the calls finish, each as soon as it does.
+    assert [(k, cid) for k, cid, _ in seq[3:]] == [
+        ("result", "c1"), ("result", "c2"), ("result", "c0"),
     ]
-    assert seq == [
-        ("ToolCallEvent", "c0"),
-        ("ToolResultEvent", "c0"),
-        ("ToolCallEvent", "c1"),
-        ("ToolResultEvent", "c1"),
-    ]
+    times = {cid: t for k, cid, t in seq if k == "result"}
+    assert times["c1"] < 0.2 and times["c2"] < 0.4
+    # The history keeps the calls' order regardless.
+    assert [cid for cid, _ in _results(agent)] == ["c0", "c1", "c2"]
 
 
 def test_unsafe_call_splits_groups_and_never_overlaps():
@@ -175,7 +190,12 @@ def test_subagent_events_are_not_interleaved():
         finally:
             lock.release()
 
-    slow = _NestedAgentTool(hook, 0.3)
+    class _Delays(_NestedAgentTool):
+        def run(self, label=""):
+            self.delay = 0.3 if label == "one" else 0.05
+            return super().run(label=label)
+
+    slow = _Delays(hook, 0)
     calls = [ToolCall("s1", "nested", {"label": "one"}), ToolCall("s2", "nested", {"label": "two"})]
     agent = BaseAgent(_OneShotLLM(calls), "p", [slow], on_event=hook)
     agent.run("go")
@@ -188,7 +208,36 @@ def test_subagent_events_are_not_interleaved():
             stream.append(f"result:{e.result.call_id}")
         elif isinstance(e, TextDelta) and e.text.startswith("<"):
             stream.append(e.text)
-    assert stream == ["call:s1", "<one>", "result:s1", "call:s2", "<two>", "result:s2"]
+    # s2 finishes first; each call's own events arrive together, right
+    # before its result.
+    assert stream == ["call:s1", "call:s2", "<two>", "result:s2", "<one>", "result:s1"]
+
+
+def test_nested_events_carry_the_outer_call_id():
+    events = []
+    nested = _NestedAgentTool(events.append, 0.01)
+    calls = [ToolCall("s1", "nested", {"label": "one"}), ToolCall("s2", "nested", {"label": "two"})]
+    agent = BaseAgent(_OneShotLLM(calls), "p", [nested], on_event=events.append)
+    agent.run("go")
+
+    for e in events:
+        if isinstance(e, TextDelta) and e.text in ("<one>", "<two>"):
+            assert e.parent_call_id == ("s1" if e.text == "<one>" else "s2")
+        elif isinstance(e, ToolCallEvent | ToolResultEvent):
+            assert e.parent_call_id is None  # the outer agent's own events
+
+
+def test_sequential_call_tags_nested_events_too():
+    events = []
+    nested = _NestedAgentTool(events.append, 0.01)
+    nested.parallel_safe = False
+    agent = BaseAgent(
+        _OneShotLLM([ToolCall("only", "nested", {"label": "x"})]), "p", [nested],
+        on_event=events.append,
+    )
+    agent.run("go")
+    tagged = [e for e in events if isinstance(e, TextDelta) and e.text == "<x>"]
+    assert tagged and tagged[0].parent_call_id == "only"
 
 
 def test_thread_cleanup_runs_in_each_worker():

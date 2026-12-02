@@ -5,14 +5,19 @@ The agent loop hands a group of parallel-safe tool calls to a thread pool
 (HTTP to a sandbox, file I/O, a nested subagent), so threads give the
 speed-up without making every tool and host callback ``async``.
 
-Hosts must still see events in the same order as a sequential run:
-``call_1, <events from inside call_1>, result_1, call_2, ...`` — terno-ai
-persists messages as a parent/child chain and renders them in that order.
-:class:`EventGate` gives that guarantee. Each call in a group gets a gate;
-events emitted while the call runs (e.g. a ``spawn_agent`` subagent's text
-and tool calls) are buffered until the main loop reaches that call, then
-flushed and passed through live. So the host's ``on_event`` is only ever
-called by one thread at a time, and never sees two calls interleaved.
+What the host sees for a group of calls 1..n:
+
+* ``ToolCallEvent`` for every call, in call order, as soon as they start.
+* Then each call's ``ToolResultEvent`` the moment that call finishes, in the
+  order they finish (match a result to its call by ``result.call_id``).
+* Events emitted while a call runs (e.g. a ``spawn_agent`` subagent's text and
+  tool calls) are held by that call's :class:`EventGate` and delivered right
+  before its result, all together. Two subagents running at once therefore
+  never interleave their streamed text. Each such event carries
+  ``parent_call_id`` (see :func:`parent_call_id`).
+
+All events reach the host's ``on_event`` from the agent's own thread, one at
+a time, so a host callback does not need to be thread-safe.
 
 The gate is found through a context variable, so nested parallelism (a
 subagent running its own parallel group inside a worker) forwards into the
@@ -32,6 +37,12 @@ _ACTIVE_GATE: ContextVar[EventGate | None] = ContextVar(
     "terno_agent_active_event_gate", default=None
 )
 
+# The outermost tool call running in this context, as (agent, call id): the
+# call that everything emitted from here by another agent happens inside.
+_OUTER_CALL: ContextVar[tuple[object, str] | None] = ContextVar(
+    "terno_agent_outer_tool_call", default=None
+)
+
 
 def is_parallel_safe(tool: object | None) -> bool:
     """Whether ``tool`` may run concurrently with other calls of its group.
@@ -43,6 +54,29 @@ def is_parallel_safe(tool: object | None) -> bool:
     return bool(getattr(tool, "parallel_safe", False))
 
 
+def parent_call_id(agent: object) -> str | None:
+    """Id of the outermost tool call ``agent``'s events happen inside: set
+    when ``agent`` runs inside another agent's tool call (a subagent run by
+    ``spawn_agent``), ``None`` for the outermost agent itself."""
+    outer = _OUTER_CALL.get()
+    if outer is None or outer[0] is agent:
+        return None
+    return outer[1]
+
+
+def enter_call(agent: object, call_id: str) -> Token | None:
+    """Mark ``agent``'s call ``call_id`` as running here, unless an outer
+    call already is."""
+    if _OUTER_CALL.get() is not None:
+        return None
+    return _OUTER_CALL.set((agent, call_id))
+
+
+def exit_call(token: Token | None) -> None:
+    if token is not None:
+        _OUTER_CALL.reset(token)
+
+
 def _deliver(hook: EventHook, event: Any) -> None:
     # Matches BaseAgent._emit: a broken host callback must never break the run.
     try:
@@ -52,7 +86,7 @@ def _deliver(hook: EventHook, event: Any) -> None:
 
 
 class EventGate:
-    """Holds one parallel call's events until the loop reaches that call."""
+    """Holds one parallel call's events until the call finishes."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -104,7 +138,10 @@ def exit_gate(token: Token) -> None:
 
 __all__ = [
     "EventGate",
+    "parent_call_id",
+    "enter_call",
     "enter_gate",
+    "exit_call",
     "exit_gate",
     "is_parallel_safe",
     "route_event",
