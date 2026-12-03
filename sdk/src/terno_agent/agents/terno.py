@@ -127,8 +127,16 @@ class TernoAgent(BaseAgent):
         background: BackgroundTasks | None = None,
         schedule_store: ScheduleStore | None = None,
         defer_schedule_tools: bool = True,
+        parallel_tool_calls: bool = True,
+        max_parallel_tools: int = 4,
+        tool_thread_cleanup=None,
     ) -> None:
         self.workdir = (workdir or Path.cwd()).resolve()
+        if max_parallel_tools <= 0:
+            raise ConfigError("max_parallel_tools must be positive.")
+        self.parallel_tool_calls = parallel_tool_calls
+        self.max_parallel_tools = max_parallel_tools
+        self.tool_thread_cleanup = tool_thread_cleanup
         if max_iterations is not None:
             if max_iterations <= 0:
                 raise ConfigError("max_iterations must be positive.")
@@ -222,6 +230,9 @@ class TernoAgent(BaseAgent):
                 defer_mcp_tools=defer_mcp_tools,
                 defer_mcp_min_tokens=defer_mcp_min_tokens,
                 max_tools=max_tools,
+                parallel_tool_calls=parallel_tool_calls,
+                max_parallel_tools=max_parallel_tools,
+                tool_thread_cleanup=tool_thread_cleanup,
             ),
         ]
         if ask_callback is not None:
@@ -445,8 +456,13 @@ class TernoAgent(BaseAgent):
         extra_skills: list[Skill] | None = None,
         background: BackgroundTasks | None = None,
         schedule_store: ScheduleStore | None = None,
+        tool_thread_cleanup=None,
     ) -> TernoAgent:
         """Build a :class:`TernoAgent` from a :class:`Config`.
+
+        Pass ``tool_thread_cleanup`` to run a callable in each worker thread
+        after a parallel tool call (e.g. ``django.db.connections.close_all``,
+        so the thread's database connections don't pile up).
 
         Pass ``sandbox`` to inject a pre-built :class:`Sandbox` (e.g. a host
         that proxies ``run_python`` into an externally-managed container); when
@@ -589,6 +605,9 @@ class TernoAgent(BaseAgent):
             max_tools=config.max_tools,
             background=background,
             schedule_store=schedule_store,
+            parallel_tool_calls=config.parallel_tool_calls,
+            max_parallel_tools=config.max_parallel_tools,
+            tool_thread_cleanup=tool_thread_cleanup,
             tool_output_limiter=_build_tool_output_limiter(
                 config, workdir=resolved_workdir, sandbox=sandbox
             ),
@@ -836,6 +855,10 @@ def _select_mcp_session_factory(config: Config, sandbox: Sandbox | None):
     sandbox is probed capable, else ``None`` so :class:`McpManager` uses its
     default host stdio/HTTP session factory.
     """
+    # In-sandbox MCP keeps its client alive between calls, so it needs a
+    # stateful ``run_python``. A sandbox whose ``run_python`` starts a fresh
+    # process per call exposes a stateful one as ``mcp_sandbox``.
+    sandbox = getattr(sandbox, "mcp_sandbox", None) or sandbox
     if config.mcp_require_sandbox:
         if sandbox is None:
             return None

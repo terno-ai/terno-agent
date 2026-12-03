@@ -113,6 +113,11 @@ class Config:
     background_max_running: int = 3
     background_max_runtime_s: int = 3 * 3600
     background_dir: str = ""
+    # Run independent tool calls of one LLM response at the same time (only
+    # tools marked ``parallel_safe``), at most ``max_parallel_tools`` at once.
+    # Also applies to subagents.
+    parallel_tool_calls: bool = True
+    max_parallel_tools: int = 4
     # ----- agent skills ---------------------------------------------------- #
     skills_enabled: bool = True
     skill_paths: list[str] = field(default_factory=list)
@@ -260,6 +265,9 @@ class Config:
             background_max_running=int(os.getenv("TERNO_BACKGROUND_MAX_RUNNING", "3")),
             background_max_runtime_s=int(os.getenv("TERNO_BACKGROUND_MAX_RUNTIME_S", "10800")),
             background_dir=os.getenv("TERNO_BACKGROUND_DIR", "").strip(),
+            parallel_tool_calls=os.getenv("TERNO_PARALLEL_TOOL_CALLS", "true").lower()
+            not in {"false", "0", "no", "off"},
+            max_parallel_tools=int(os.getenv("TERNO_MAX_PARALLEL_TOOLS", "4")),
             skills_enabled=skills_enabled_raw not in {"false", "0", "no", "off"},
             skill_paths=[
                 path.strip()

@@ -123,6 +123,9 @@ def _run_shell_json(sandbox: Sandbox, code_template: str, payload: dict, *, cwd:
 
 @dataclass
 class GlobTool:
+    # Independent calls may run at once (see core/parallel.py).
+    parallel_safe = True
+
     workdir: Path
     sandbox: Sandbox | None = None
 
@@ -234,6 +237,9 @@ else:
 
 
 class GrepTool:
+    # Independent calls may run at once (see core/parallel.py).
+    parallel_safe = True
+
     def __init__(self, *, workdir: Path, sandbox: Sandbox | None = None) -> None:
         self.workdir = workdir
         # Grep is always sandbox-backed, same as BashTool: with no sandbox

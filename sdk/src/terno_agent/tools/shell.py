@@ -27,6 +27,9 @@ _MAX_OUTPUT_BYTES = 64_000
 
 
 class BashTool:
+    # Independent calls may run at once (see core/parallel.py).
+    parallel_safe = True
+
     def __init__(
         self,
         *,

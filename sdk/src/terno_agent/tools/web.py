@@ -172,6 +172,9 @@ def _html_to_text(body: str) -> str:
 
 @dataclass
 class WebFetchTool:
+    # Independent calls may run at once (see core/parallel.py).
+    parallel_safe = True
+
     @property
     def schema(self) -> ToolSchema:
         return ToolSchema(
@@ -220,6 +223,9 @@ class WebFetchTool:
 
 @dataclass
 class WebSearchTool:
+    # Independent calls may run at once (see core/parallel.py).
+    parallel_safe = True
+
     @property
     def schema(self) -> ToolSchema:
         return ToolSchema(

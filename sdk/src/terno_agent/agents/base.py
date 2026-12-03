@@ -17,10 +17,12 @@ The agent also emits per-iteration `AgentEvent`s to an optional
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import sys
 from collections.abc import Callable, Iterable
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 
 from terno_agent.core.cancel import CancelToken
@@ -52,6 +54,16 @@ from terno_agent.core.messages import (
     UserMessage,
     to_display_messages,
 )
+from terno_agent.core.parallel import (
+    EventGate,
+    parent_call_id,
+    enter_call,
+    enter_gate,
+    exit_call,
+    exit_gate,
+    is_parallel_safe,
+    route_event,
+)
 from terno_agent.core.tool import Tool
 from terno_agent.core.tool_output import ToolOutputLimiter
 from terno_agent.llm.base import LLMClient
@@ -78,6 +90,13 @@ class BaseAgent:
     name: str = "agent"
     max_iterations: int = 12
     max_tools: int | None = None
+    # Run a response's independent (``parallel_safe``) tool calls at once,
+    # at most ``max_parallel_tools`` at a time. See ``_run_parallel_group``.
+    parallel_tool_calls: bool = True
+    max_parallel_tools: int = 4
+    # Called in each worker thread after its tool call, e.g. to close the
+    # thread's database connections in a Django host.
+    tool_thread_cleanup: Callable[[], None] | None = None
 
     def __init__(
         self,
@@ -227,16 +246,7 @@ class BaseAgent:
                     self._dispatch_chat_end(run)
                     return run
 
-                results: list[ToolResult] = []
-                last_call = len(assistant.tool_calls) - 1
-                for index, tc in enumerate(assistant.tool_calls):
-                    self.cancel_token.check()
-                    self._emit(ToolCallEvent(agent=self.name, call=tc))
-                    result = self._guarded_tool_call(tc)
-                    if index == last_call:
-                        result = self._with_notices(result)
-                    self._emit(ToolResultEvent(agent=self.name, result=result))
-                    results.append(result)
+                results = self._execute_tool_calls(assistant.tool_calls)
                 self.history.append(ToolResultMessage(results=results))
         except AgentCancelled:
             self._log_turn_tokens(last_iteration, turn_input, turn_output, turn_calls)
@@ -255,31 +265,176 @@ class BaseAgent:
 
     # ----- internals ---------------------------------------------------- #
 
-    def _guarded_tool_call(self, tc: ToolCall) -> ToolResult:
-        """Dispatch ``pre_tool_use`` hooks; deny short-circuits the tool."""
+    def _execute_tool_calls(self, tool_calls: list[ToolCall]) -> list[ToolResult]:
+        """Run one response's tool calls; results keep the calls' order.
+
+        Consecutive ``parallel_safe`` calls form a group that runs at once;
+        any other call runs alone, in place. So a ``write_file`` followed by
+        two ``run_python`` calls still writes first, then runs both together.
+        """
+        results: list[ToolResult] = []
+        groups = self._plan_tool_groups(tool_calls)
+        last_group = len(groups) - 1
+        for g, group in enumerate(groups):
+            if len(group) > 1:
+                results.extend(
+                    self._run_parallel_group(group, attach_notices=g == last_group)
+                )
+                continue
+            tc = group[0]
+            self.cancel_token.check()
+            self._emit(ToolCallEvent(agent=self.name, call=tc))
+            result = self._guarded_tool_call(tc)
+            if g == last_group:
+                result = self._with_notices(result)
+            self._emit(ToolResultEvent(agent=self.name, result=result))
+            results.append(result)
+        return results
+
+    def _plan_tool_groups(self, tool_calls: list[ToolCall]) -> list[list[ToolCall]]:
+        if not self.parallel_tool_calls or self.max_parallel_tools < 2:
+            return [[tc] for tc in tool_calls]
+        groups: list[list[ToolCall]] = []
+        current: list[ToolCall] = []
+        for tc in tool_calls:
+            tool = self.tools.get(tc.name) or self.deferred_tools.get(tc.name)
+            if is_parallel_safe(tool):
+                current.append(tc)
+                continue
+            if current:
+                groups.append(current)
+                current = []
+            groups.append([tc])
+        if current:
+            groups.append(current)
+        return groups
+
+    def _run_parallel_group(
+        self, group: list[ToolCall], attach_notices: bool = False
+    ) -> list[ToolResult]:
+        """Run ``group`` on a thread pool, reporting each call as it happens.
+
+        Hooks run first, on this thread, so permission prompts never race.
+        Then every call starts, and the host gets a ``ToolCallEvent`` for each
+        of them at once, in call order. Each ``ToolResultEvent`` follows the
+        moment its call finishes, in the order the calls finish, preceded by
+        whatever the call emitted while it ran (held by its
+        :class:`EventGate`, so two calls' events never interleave). All host
+        events are emitted from this thread. The returned results keep the
+        calls' order. A cancel stops waiting at once; workers still running
+        finish or notice the cancel token on their own.
+
+        With ``attach_notices``, notices are collected once every call has
+        finished and added to the last result emitted, before its event.
+        """
+        prepared = []
+        for tc in group:
+            self.cancel_token.check()
+            prepared.append(self._prepare_tool_call(tc))
+
+        gates = [EventGate() for _ in group]
+        executor = ThreadPoolExecutor(
+            max_workers=min(self.max_parallel_tools, len(group)),
+            thread_name_prefix=f"{self.name}-tool",
+        )
+        try:
+            running: dict = {}
+            for i, (tc, (tool, early), gate) in enumerate(zip(group, prepared, gates, strict=True)):
+                if early is None:
+                    # Carry the caller's context (log fields, an enclosing
+                    # gate) into the worker thread.
+                    ctx = contextvars.copy_context()
+                    running[executor.submit(ctx.run, self._run_in_worker, tc, tool, gate)] = i
+
+            for tc in group:
+                self._emit(ToolCallEvent(agent=self.name, call=tc))
+
+            results: list[ToolResult | None] = [None] * len(group)
+            last_early = max(
+                (i for i, (_t, early) in enumerate(prepared) if early is not None),
+                default=-1,
+            )
+            for i, (_tool, early) in enumerate(prepared):
+                if early is not None:
+                    if attach_notices and not running and i == last_early:
+                        early = self._with_notices(early)
+                    results[i] = early
+                    self._emit(ToolResultEvent(agent=self.name, result=early))
+
+            pending = set(running)
+            while pending:
+                done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                finished = sorted(done, key=running.__getitem__)
+                for n, future in enumerate(finished):
+                    i = running[future]
+                    result = future.result()
+                    gates[i].go_live()
+                    if attach_notices and not pending and n == len(finished) - 1:
+                        # Every call is done: notices go on the last result out.
+                        result = self._with_notices(result)
+                    results[i] = result
+                    self._emit(ToolResultEvent(agent=self.name, result=result))
+                self.cancel_token.check()
+            return results
+        finally:
+            # Normal exit: every future is done. On cancel/error: don't block
+            # on stragglers, and drop calls that have not started yet.
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    def _run_in_worker(self, tc: ToolCall, tool: Tool, gate: EventGate) -> ToolResult:
+        token = enter_gate(gate)
+        try:
+            self.cancel_token.check()
+            return self._run_tool_call(tc, tool)
+        finally:
+            exit_gate(token)
+            if self.tool_thread_cleanup is not None:
+                try:
+                    self.tool_thread_cleanup()
+                except Exception:
+                    pass
+
+    def _prepare_tool_call(self, tc: ToolCall) -> tuple[Tool | None, ToolResult | None]:
+        """Resolve the tool and dispatch ``pre_tool_use`` hooks.
+
+        Returns ``(tool, None)`` when the call should run, or ``(None,
+        result)`` when it ends early (unknown tool, tool limit, denied).
+        """
         tool = self.tools.get(tc.name)
         if tool is None and tc.name in self.deferred_tools:
             loaded = self.load_tools([tc.name])
             if not loaded:
-                return ToolResult(
+                return None, ToolResult(
                     call_id=tc.id,
                     content=f"Cannot load {tc.name}: the tool limit ({self.max_tools}) is reached.",
                     is_error=True,
                 )
             tool = loaded[0]
         if tool is None:
-            return ToolResult(call_id=tc.id, content=f"Unknown tool: {tc.name}", is_error=True)
+            return None, ToolResult(
+                call_id=tc.id, content=f"Unknown tool: {tc.name}", is_error=True
+            )
         if self.hooks.has(HookEvent.PRE_TOOL_USE):
             ctx = PreToolUseContext(agent=self, tool_call=tc, tool=tool)
             self.hooks.dispatch(HookEvent.PRE_TOOL_USE, ctx)
             if ctx.decision == "deny":
-                return ToolResult(call_id=tc.id, content=ctx.feedback, is_error=True)
+                return None, ToolResult(call_id=tc.id, content=ctx.feedback, is_error=True)
+        return tool, None
+
+    def _guarded_tool_call(self, tc: ToolCall) -> ToolResult:
+        """Dispatch ``pre_tool_use`` hooks; deny short-circuits the tool."""
+        tool, early = self._prepare_tool_call(tc)
+        if early is not None:
+            return early
         return self._run_tool_call(tc, tool)
 
     def _run_tool_call(self, tc: ToolCall, tool: Tool | None = None) -> ToolResult:
         tool = tool or self.tools.get(tc.name)
         if tool is None:
             return ToolResult(call_id=tc.id, content=f"Unknown tool: {tc.name}", is_error=True)
+        # Everything the tool emits (a subagent's events) is tagged with the
+        # outermost call it runs inside; see ``_emit``.
+        token = enter_call(self, tc.id)
         try:
             output = tool.run(**tc.arguments)
             return ToolResult(call_id=tc.id, content=self._limit(tc, output), is_error=False)
@@ -291,6 +446,8 @@ class BaseAgent:
             return ToolResult(call_id=tc.id, content=self._limit(tc, str(exc)), is_error=True)
         except Exception as exc:  # pragma: no cover - defensive
             return ToolResult(call_id=tc.id, content=f"Unhandled tool error: {exc}", is_error=True)
+        finally:
+            exit_call(token)
 
     def _limit(self, tc: ToolCall, text: str) -> str:
         if self.tool_output_limiter is None or not isinstance(text, str):
@@ -318,6 +475,15 @@ class BaseAgent:
 
     def _emit(self, event) -> None:
         if self.on_event is None:
+            return
+        # Emitted from inside a tool call (a subagent run by spawn_agent):
+        # tell the host which call it belongs to.
+        parent = parent_call_id(self)
+        if parent is not None and getattr(event, "parent_call_id", "") is None:
+            event.parent_call_id = parent
+        # Inside a parallel worker, hold the event until that call finishes;
+        # see core/parallel.py.
+        if route_event(self.on_event, event):
             return
         try:
             self.on_event(event)

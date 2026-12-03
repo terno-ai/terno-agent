@@ -14,6 +14,9 @@ from terno_agent.sandbox.base import Sandbox
 
 
 class RunPythonTool:
+    # Independent calls may run at once (see core/parallel.py).
+    parallel_safe = True
+
     def __init__(
         self,
         sandbox: Sandbox,

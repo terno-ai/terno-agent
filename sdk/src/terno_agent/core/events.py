@@ -2,6 +2,12 @@
 
 The CLI subscribes to these to render streaming text and tool activity. The
 library subscriber pattern is simply ``Callable[[AgentEvent], None]``.
+
+Every event has ``parent_call_id``. It is ``None`` for the subscribed agent's
+own events. An event that happened inside one of its tool calls (a subagent
+run by ``spawn_agent`` shares the parent's subscriber) carries the id of that
+outermost tool call, so a host can tell such events apart and place them under
+the call they belong to.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ class IterationStart:
     agent: str
     iteration: int
     messages: list[dict[str, Any]] = field(default_factory=list)
+    parent_call_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -34,6 +41,7 @@ class TextDelta:
 
     agent: str
     text: str
+    parent_call_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -42,6 +50,7 @@ class ToolCallEvent:
 
     agent: str
     call: ToolCall
+    parent_call_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -50,6 +59,7 @@ class ToolResultEvent:
 
     agent: str
     result: ToolResult
+    parent_call_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -58,6 +68,7 @@ class TurnEnd:
 
     agent: str
     message: AssistantMessage
+    parent_call_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -82,6 +93,7 @@ class CompactionEvent:
     # before and after, so a UI can show what was freed.
     tokens_before: int = 0
     tokens_after: int = 0
+    parent_call_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -95,6 +107,7 @@ class CompactionStarted:
 
     agent: str
     history_tokens: int
+    parent_call_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -103,6 +116,7 @@ class CompactionFailed:
 
     agent: str
     error: str = ""
+    parent_call_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -118,6 +132,7 @@ class ContextUsage:
     agent: str
     history_tokens: int
     limit_tokens: int
+    parent_call_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -133,6 +148,7 @@ class TaskListUpdate:
 
     agent: str
     tasks: list[dict]
+    parent_call_id: str | None = None
 
 
 AgentEvent = (

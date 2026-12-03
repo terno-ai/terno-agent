@@ -8,6 +8,7 @@ as plain text.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,11 @@ if TYPE_CHECKING:
 
 @dataclass
 class SpawnAgentTool:
+    # Each call builds its own subagent, so several can run at once; each
+    # one's events reach the host together, tagged with its call's id, when
+    # it finishes (see core/parallel.py).
+    parallel_safe = True
+
     llm: LLMClient
     workdir: Path
     task_store: TaskStore
@@ -46,6 +52,10 @@ class SpawnAgentTool:
     defer_mcp_min_tokens: int = 3_000
     # Tool cap for the subagent's requests (see ``Config.max_tools``).
     max_tools: int | None = None
+    # Parallel tool calls inside the subagent (see ``Config``).
+    parallel_tool_calls: bool = True
+    max_parallel_tools: int = 4
+    tool_thread_cleanup: Callable[[], None] | None = None
 
     @property
     def schema(self) -> ToolSchema:
@@ -111,6 +121,9 @@ class SpawnAgentTool:
             defer_mcp_tools=self.defer_mcp_tools,
             defer_mcp_min_tokens=self.defer_mcp_min_tokens,
             max_tools=self.max_tools,
+            parallel_tool_calls=self.parallel_tool_calls,
+            max_parallel_tools=self.max_parallel_tools,
+            tool_thread_cleanup=self.tool_thread_cleanup,
         )
         result = subagent.run(task)
         return result.answer

@@ -14,6 +14,7 @@ values fall back to environment variables and `.env` files.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -84,6 +85,7 @@ class Agent:
         extra_skills: "list[Skill] | None" = None,
         background: BackgroundTasks | None = None,
         schedule_store: "ScheduleStore | None" = None,
+        tool_thread_cleanup: Callable[[], None] | None = None,
     ) -> None:
         self.config = config or _build_config(
             api_key=api_key,
@@ -117,6 +119,7 @@ class Agent:
             extra_skills=extra_skills,
             background=background,
             schedule_store=schedule_store,
+            tool_thread_cleanup=tool_thread_cleanup,
         )
         self._closed = False
 
@@ -159,6 +162,7 @@ class Agent:
         extra_skills: "list[Skill] | None" = None,
         background: BackgroundTasks | None = None,
         schedule_store: "ScheduleStore | None" = None,
+        tool_thread_cleanup: Callable[[], None] | None = None,
     ) -> Agent:
         """Build an `Agent` from an explicit `Config`.
 
@@ -185,6 +189,8 @@ class Agent:
 
         Pass ``schedule_store`` to let the agent create, list, update and
         delete scheduled tasks through the ``schedule_*`` tools.
+        Pass ``tool_thread_cleanup`` to run a callable in each worker thread
+        after a parallel tool call (e.g. ``django.db.connections.close_all``).
         """
         return cls(
             config=config,
@@ -200,6 +206,7 @@ class Agent:
             extra_skills=extra_skills,
             background=background,
             schedule_store=schedule_store,
+            tool_thread_cleanup=tool_thread_cleanup,
         )
 
     # ----- Inference --------------------------------------------------------- #

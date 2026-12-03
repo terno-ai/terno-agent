@@ -106,6 +106,9 @@ def _native_result(data: Any) -> str:
 
 @dataclass
 class ReadFileTool:
+    # Independent calls may run at once (see core/parallel.py).
+    parallel_safe = True
+
     workdir: Path | None = None
     sandbox: Sandbox | None = None
 
