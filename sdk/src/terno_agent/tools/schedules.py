@@ -1,8 +1,8 @@
 """Scheduling tools and the canonical schedule-store contract.
 
-A schedule asks the agent to carry out an instruction on a fixed preset
-(daily, weekly, monthly, quarterly or yearly at a time of day in a timezone)
-and email the result. This module defines:
+A schedule asks the agent to carry out an instruction once, on a date, or on
+a fixed preset (daily, weekly, monthly, quarterly or yearly), at a time of day
+in a timezone, and email the result. This module defines:
 
 * :class:`Schedule` — the neutral schedule record shared everywhere.
 * :class:`ScheduleStore` — an abstract base that owns field validation and
@@ -31,6 +31,7 @@ import json
 import re
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
+from datetime import date, datetime, time
 from threading import Lock
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -38,10 +39,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from terno_agent.core.exceptions import ToolError
 from terno_agent.core.tool import ToolSchema
 
-FREQUENCIES = ("daily", "weekly", "monthly", "quarterly", "yearly")
+# "once" runs a single time, on ``run_date``; the rest repeat.
+FREQUENCIES = ("once", "daily", "weekly", "monthly", "quarterly", "yearly")
 ATTACHMENT_FORMATS = ("xlsx", "csv", "chart")
 _USES_DAY_OF_MONTH = ("monthly", "quarterly", "yearly")
 _DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July",
+                "August", "September", "October", "November", "December")
+# A change to any of these re-checks that a one-time schedule is still in the future.
+_WHEN_FIELDS = ("frequency", "run_date", "time_of_day", "timezone")
 
 NAME_MAX_CHARS = 255
 SUBJECT_MAX_CHARS = 255
@@ -53,7 +59,7 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # Fields a caller may set; everything else on Schedule is owned by the store.
 _EDITABLE = (
     "name", "instruction", "frequency", "time_of_day", "timezone",
-    "day_of_week", "day_of_month", "month", "recipients", "email_subject",
+    "day_of_week", "day_of_month", "month", "run_date", "recipients", "email_subject",
     "email_body", "attachment_formats", "datasource_id", "is_active",
 )
 
@@ -69,6 +75,7 @@ class Schedule:
     day_of_week: int | None = None  # weekly: 0 = Monday … 6 = Sunday
     day_of_month: int | None = None  # monthly/quarterly/yearly: 1–31 (clamped to month end)
     month: int | None = None  # yearly: 1–12; quarterly: 1–3 (month of the quarter)
+    run_date: str | None = None  # once: "YYYY-MM-DD", in ``timezone``
     recipients: list[str] = field(default_factory=list)
     email_subject: str = ""
     email_body: str = ""
@@ -89,6 +96,10 @@ def describe_when(schedule: Schedule) -> str:
     """Plain-English recurrence, e.g. 'Every Monday at 09:00 (Asia/Kolkata)'."""
     at = f"at {schedule.time_of_day} ({schedule.timezone})"
     freq = schedule.frequency
+    if freq == "once" and schedule.run_date:
+        d = date.fromisoformat(schedule.run_date)
+        day = f"{_DAY_NAMES[d.weekday()]} {d.day} {_MONTH_NAMES[d.month - 1]} {d.year}"
+        return f"Once on {day} {at}"
     if freq == "daily":
         return f"Every day {at}"
     if freq == "weekly" and schedule.day_of_week is not None:
@@ -164,11 +175,39 @@ def _formats(raw: Any) -> list[str]:
     return out
 
 
+def _run_date(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    try:
+        return date.fromisoformat(str(value).strip()).isoformat()
+    except ValueError as exc:
+        raise ToolError("run_date must be a date as YYYY-MM-DD, e.g. '2026-12-31'.") from exc
+
+
+def ensure_in_future(fields: dict[str, Any], now: datetime | None = None) -> None:
+    """Raise ToolError if a one-time schedule's date and time have already passed.
+
+    Repeating schedules always have a next run, so they pass. ``now`` must be
+    timezone-aware; it defaults to the current time.
+    """
+    if fields.get("frequency") != "once":
+        return
+    tz = ZoneInfo(fields["timezone"])
+    hh, mm = (int(part) for part in fields["time_of_day"].split(":"))
+    at = datetime.combine(date.fromisoformat(fields["run_date"]), time(hh, mm), tzinfo=tz)
+    if at <= (now or datetime.now(tz)):
+        raise ToolError(
+            f"{fields['run_date']} {fields['time_of_day']} ({fields['timezone']}) has already "
+            "passed. Pick a later date or time for a one-time task."
+        )
+
+
 def validate_schedule_fields(fields: dict[str, Any]) -> dict[str, Any]:
     """Check and normalise a full set of schedule fields; raise ToolError on the first problem.
 
     Recurrence fields that the frequency doesn't use are cleared, so a
-    schedule switched from weekly to daily drops its day of the week.
+    schedule switched from weekly to daily drops its day of the week. This
+    doesn't check that a one-time date is still ahead; see :func:`ensure_in_future`.
     """
     frequency = str(fields.get("frequency") or "").strip().lower()
     if frequency not in FREQUENCIES:
@@ -191,6 +230,9 @@ def validate_schedule_fields(fields: dict[str, Any]) -> dict[str, Any]:
     day_of_week = _int_or_none(fields.get("day_of_week"), "day_of_week")
     day_of_month = _int_or_none(fields.get("day_of_month"), "day_of_month")
     month = _int_or_none(fields.get("month"), "month")
+    run_date = _run_date(fields.get("run_date"))
+    if frequency == "once" and run_date is None:
+        raise ToolError("A one-time (once) schedule needs run_date, as YYYY-MM-DD.")
     if frequency == "weekly" and (day_of_week is None or not 0 <= day_of_week <= 6):
         raise ToolError("A weekly schedule needs day_of_week (0 = Monday … 6 = Sunday).")
     if frequency in _USES_DAY_OF_MONTH and (day_of_month is None or not 1 <= day_of_month <= 31):
@@ -213,6 +255,7 @@ def validate_schedule_fields(fields: dict[str, Any]) -> dict[str, Any]:
         "day_of_week": day_of_week if frequency == "weekly" else None,
         "day_of_month": day_of_month if frequency in _USES_DAY_OF_MONTH else None,
         "month": month if frequency in ("quarterly", "yearly") else None,
+        "run_date": run_date if frequency == "once" else None,
         "recipients": _recipients(fields.get("recipients")),
         "email_subject": _text(
             fields, "email_subject", required=True, limit=SUBJECT_MAX_CHARS, label="email_subject"
@@ -236,14 +279,19 @@ class ScheduleStore(ABC):
     validation, so every store accepts and rejects the same input:
 
     * :meth:`create` validates the full field set; new schedules start
-      paused unless ``is_active`` is passed.
+      paused unless ``is_active`` is passed. A one-time schedule must be
+      in the future.
     * :meth:`update` merges the changes onto the stored schedule and
       validates the result as a whole (switching to ``weekly`` needs a
-      ``day_of_week`` even if only ``frequency`` was sent).
+      ``day_of_week`` even if only ``frequency`` was sent). A one-time
+      schedule must still be in the future when its date or time changes
+      or it is turned on; other edits (say, recipients) to one that has
+      already run are allowed.
     """
 
     def create(self, **fields: Any) -> Schedule:
         clean = validate_schedule_fields(fields)
+        ensure_in_future(clean)
         return self._create(clean)
 
     def update(self, schedule_id: str, **changes: Any) -> Schedule:
@@ -254,6 +302,8 @@ class ScheduleStore(ABC):
         merged = {key: getattr(current, key) for key in _EDITABLE}
         merged.update(changes)
         clean = validate_schedule_fields(merged)
+        if changes.get("is_active") or any(key in changes for key in _WHEN_FIELDS):
+            ensure_in_future(clean)
         return self._apply_update(str(schedule_id), clean)
 
     def delete(self, schedule_id: str) -> Schedule:
@@ -334,12 +384,23 @@ _FIELD_PROPS: dict[str, Any] = {
     "instruction": {
         "type": "string",
         "description": (
-            "What to do on every run, written as a self-contained request: the run "
+            "What to do on each run, written as a self-contained request: the run "
             "has no chat history, so include every detail (metrics, filters, period "
             "such as 'the previous 7 days', breakdowns, chart types)."
         ),
     },
-    "frequency": {"type": "string", "enum": list(FREQUENCIES)},
+    "frequency": {
+        "type": "string",
+        "enum": list(FREQUENCIES),
+        "description": "'once' for a one-time task on run_date; otherwise how often it repeats.",
+    },
+    "run_date": {
+        "type": "string",
+        "description": (
+            "once only: the date to run, YYYY-MM-DD, in the schedule's timezone. "
+            "Work it out from the user's words ('tomorrow', 'next Friday') and today's date."
+        ),
+    },
     "time_of_day": {"type": "string", "description": "24-hour local time, HH:MM, e.g. '09:00'."},
     "timezone": {
         "type": "string",
@@ -408,14 +469,15 @@ class ScheduleCreateTool:
         return ToolSchema(
             name="schedule_create",
             description=(
-                "Create a recurring task: on every run the agent carries out the "
-                "instruction from scratch and emails the answer, with the requested "
-                "files attached, to the recipients. Use it when the user wants "
-                "something done or sent regularly ('every Monday send me…', 'email "
-                "the team a monthly report…').\n\n"
+                "Create a scheduled task, one-time or repeating: on each run the agent "
+                "carries out the instruction from scratch and emails the answer, with "
+                "the requested files attached, to the recipients. Use it when the user "
+                "wants something done or sent later or regularly ('tomorrow at 5pm "
+                "email me…', 'every Monday send me…', 'email the team a monthly "
+                "report…'). For a one-time task use frequency 'once' with run_date.\n\n"
                 "Before calling:\n"
                 "- Collect everything required. Ask the user (ask_user when available) "
-                "for anything missing: what to produce, how often and when, timezone, "
+                "for anything missing: what to produce, when (once or how often), timezone, "
                 "recipients, and attachments. Don't invent recipients.\n"
                 "- When practical, do the task once now so the user can check the "
                 "output, then turn it into the instruction.\n"
@@ -515,7 +577,10 @@ class ScheduleUpdateTool:
                 "Change a scheduled task. Pass only the fields to change; the rest "
                 "are kept. Pause with is_active=false and resume with is_active=true "
                 "(only when the user asks). Changing frequency may need the matching "
-                "day_of_week / day_of_month / month. Returns the updated schedule as JSON."
+                "day_of_week / day_of_month / month / run_date. A one-time schedule is "
+                "turned off after it runs; to run it again, pass a new run_date and "
+                "is_active=true. "
+                "Returns the updated schedule as JSON."
             ),
             parameters={
                 "type": "object",
@@ -590,6 +655,7 @@ __all__ = [
     "ScheduleStore",
     "ScheduleUpdateTool",
     "describe_when",
+    "ensure_in_future",
     "schedule_tools",
     "validate_schedule_fields",
 ]
