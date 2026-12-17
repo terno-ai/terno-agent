@@ -237,16 +237,15 @@ class TernoAgent(BaseAgent):
         ]
         if ask_callback is not None:
             tools.append(AskUserTool(ask_callback=ask_callback))
-        if sandbox is not None:
-            tools.append(
-                RunPythonTool(
-                    sandbox,
-                    timeout_s=run_python_timeout_s,
-                    cancel_token=token,
-                    background=background,
-                    **raw_output,
-                )
+        tools.append(
+            RunPythonTool(
+                sandbox,
+                timeout_s=run_python_timeout_s,
+                cancel_token=token,
+                background=background,
+                **raw_output,
             )
+        )
         if self.skill_catalog.skills:
             tools.append(ActivateSkillTool(self.skill_catalog))
         # MCP tools are either sent in full (default) or deferred behind
@@ -298,7 +297,9 @@ class TernoAgent(BaseAgent):
         base_prompt = (
             system_prompt
             if system_prompt is not None
-            else SYSTEM_PROMPT.format(session_dir=session_dir, file_suffix=file_suffix)
+            else SYSTEM_PROMPT.format(
+                workdir=self.workdir, session_dir=session_dir, file_suffix=file_suffix,
+            )
         )
 
         prompt = _with_skill_catalog(base_prompt, self.skill_catalog)
@@ -916,7 +917,7 @@ def _warn_no_sandbox(
         fb_name, fb_exc = fallback_tried
         detail += f"; fallback {fb_name!r} also failed ({fb_exc})"
     print(
-        f"warning: {detail}. run_python tool will be disabled. "
-        "Set TERNO_SANDBOX=none to silence this warning.",
+        f"warning: {detail}. run_python will use a local subprocess fallback. "
+        "Set TERNO_SANDBOX=local or TERNO_SANDBOX=none to silence this warning.",
         file=sys.stderr,
     )

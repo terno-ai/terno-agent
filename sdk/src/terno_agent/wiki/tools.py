@@ -17,8 +17,8 @@ one file per fact (e.g. ``customer.md``, ``active-user.md``), never under
 subdirectory. Files cross-link to each other by name; the directory stays flat.
 
 * **private** memory → the caller's user folder
-  (``/home/runner/user_workspace/memory``);
-* **shared** memory → the org folder (``/home/runner/org_shared/memory``), which
+  (``<workdir>/memory`` or as configured via ``user_memory_root``);
+* **shared** memory → the org folder (as configured via ``org_memory_root``), which
   **only an org admin may write to**.
 
 Everyone in an org can READ the shared folder; the read tools search the user

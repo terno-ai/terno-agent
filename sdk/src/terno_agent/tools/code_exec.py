@@ -11,6 +11,7 @@ from terno_agent.tools.background import BackgroundOption
 from terno_agent.core.exceptions import ToolError
 from terno_agent.core.tool import ToolSchema
 from terno_agent.sandbox.base import Sandbox
+from terno_agent.sandbox.local import LocalSandbox
 
 
 class RunPythonTool:
@@ -19,14 +20,14 @@ class RunPythonTool:
 
     def __init__(
         self,
-        sandbox: Sandbox,
+        sandbox: Sandbox | None = None,
         *,
         timeout_s: int = 30,
         cancel_token: CancelToken | None = None,
         max_output_chars: int = 8000,
         background: BackgroundTasks | None = None,
     ) -> None:
-        self.sandbox = sandbox
+        self.sandbox: Sandbox = sandbox or LocalSandbox()
         self.timeout_s = timeout_s
         self.cancel_token = cancel_token
         # Per-stream cap applied when rendering the result. The agent raises

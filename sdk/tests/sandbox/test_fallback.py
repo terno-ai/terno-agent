@@ -90,7 +90,7 @@ def test_fallback_disabled_emits_warning_and_returns_none(monkeypatch, capsys):
     assert result is None
     captured = capsys.readouterr()
     assert "warning:" in captured.err
-    assert "run_python tool will be disabled" in captured.err
+    assert "run_python will use a local subprocess fallback" in captured.err
 
 
 def test_fallback_none_acts_as_disabled(monkeypatch, capsys):

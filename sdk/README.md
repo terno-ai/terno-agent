@@ -32,12 +32,12 @@ any [Model Context Protocol (MCP)][mcp] servers you configure.
   ambiguous. Each question gets 2–4 options plus an automatic
   *"Other (custom text)"* choice, single- or multi-select. The CLI
   walks the user through them one at a time.
-- **Sandboxed Python.** `run_python` runs inside Docker by default
-  (`--network none`, read-only rootfs, mem/CPU caps); a local subprocess
-  sandbox is available for dev. The tool is auto-hidden when no sandbox
-  is reachable. The sandbox layer is **pluggable** — third-party backends
-  (QEMU, browser-based, vendor APIs) register via Python entry points;
-  see [Sandbox plugins](#sandbox-plugins).
+- **Python execution.** `run_python` runs in a local subprocess by
+  default — no Docker required. For production isolation, switch to the
+  Docker backend (`TERNO_SANDBOX=docker`: `--network none`, read-only
+  rootfs, mem/CPU caps). The sandbox layer is **pluggable** — third-party
+  backends (QEMU, browser-based, vendor APIs) register via Python entry
+  points; see [Sandbox plugins](#sandbox-plugins).
 - **MCP support.** Drop a `.terno/mcp.json` in your repo (Claude-Code-compatible
   format) and every remote tool shows up as `mcp__server__tool`. Servers
   can be launched via `uvx`, `npx`, or Docker, or connected to over
@@ -158,9 +158,46 @@ pip install -e ".[all]"
 
 ## Configure
 
-Configuration is read from environment variables, with `.env` auto-loaded
-from the current working directory or any parent. Process env wins over
-`.env`.
+Configuration is read from multiple sources, highest precedence first:
+
+1. **Process environment variables** (`TERNO_*`, `ANTHROPIC_API_KEY`, etc.).
+2. **`.env` file** — auto-loaded from the CWD or any parent directory.
+3. **Project settings** — `.terno/settings.json` in the CWD or any parent.
+4. **User settings** — `~/.terno/settings.json`.
+5. Built-in defaults.
+
+### settings.json (recommended)
+
+Create `~/.terno/settings.json` (user-global) or `.terno/settings.json`
+(project-local). Project settings override user settings; both yield to
+env vars and `.env`.
+
+```json
+{
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-20250514",
+  "apiKeyHelper": "security find-generic-password -s anthropic-api-key -w",
+  "sandbox": "local",
+  "env": {
+    "TERNO_MEMORY_ENABLED": "true",
+    "TERNO_MCP_ENABLED": "true"
+  }
+}
+```
+
+| Key | What it does |
+|-----|-------------|
+| `apiKeyHelper` | Shell command whose stdout becomes the LLM API key. Runs once at startup; the key is never written to disk. Skipped if `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `TERNO_LLM_API_KEY` is already set. |
+| `provider` | `"anthropic"` or `"openai"`. |
+| `model` | Model name, e.g. `"claude-opus-4-7"`. |
+| `sandbox` | `"local"` (default), `"docker"`, or `"none"`. |
+| `env` | Dict of environment variables to inject (existing env wins). |
+| `databaseUrl` | Database URL for deep research. |
+| `memoryEnabled`, `mcpEnabled`, `skillsEnabled`, ... | Maps to their `TERNO_*` env vars. |
+
+Copy `settings.example.json` for a starting point.
+
+### .env file (alternative)
 
 ```bash
 cp .env.example .env
@@ -168,13 +205,13 @@ cp .env.example .env
 ANTHROPIC_API_KEY=sk-ant-...           # or OPENAI_API_KEY=
 TERNO_LLM_PROVIDER=anthropic           # anthropic | openai
 TERNO_LLM_MODEL=claude-opus-4-7
-TERNO_SANDBOX=docker                   # docker | local | none | <plugin name> | pkg.mod:Cls
+TERNO_SANDBOX=local                    # local | docker | none | <plugin name> | pkg.mod:Cls
 # When the primary sandbox can't initialize, try this one (default: local).
 # Set to 'none' to disable fallback.
 TERNO_SANDBOX_FALLBACK=local
 # Keep the sandbox container alive after the session ends so the next
 # `terno` invocation in the same cwd attaches to it (vars + imports + /work
-# files all preserved).
+# files all preserved). Docker only.
 TERNO_SANDBOX_PERSIST=false
 # Override the auto-derived per-cwd container name. Only used when persist=true.
 # TERNO_SANDBOX_CONTAINER_NAME=my-sandbox
@@ -656,11 +693,12 @@ version:
 `run_python` executes LLM-generated code inside a sandbox. Two backends
 ship in the core package:
 
-- **`docker`** (default) — `--network none`, read-only rootfs, memory + CPU
-  caps. If the daemon isn't reachable, the agent **automatically falls
-  back to `local`** with a one-line notice. Set `TERNO_SANDBOX_FALLBACK=none`
-  for strict Docker-only behavior.
-- **`local`** — direct subprocess. Not a security boundary; only for dev.
+- **`local`** (default) — direct subprocess. No Docker required; works
+  out of the box. Not a security boundary; best for dev and exploration.
+- **`docker`** — `--network none`, read-only rootfs, memory + CPU caps.
+  Recommended for production or untrusted inputs. If the daemon isn't
+  reachable, the agent falls back to `local` with a one-line notice.
+  Set `TERNO_SANDBOX_FALLBACK=none` for strict Docker-only behavior.
 
 Plus a `none` sentinel that skips sandbox construction entirely.
 
@@ -859,7 +897,8 @@ src/terno_agent/
   cli.py               # argparse entry, rich renderer, CliPrompter
                        # (ask_user), CliPermissionPrompter (pre_tool_use),
                        # coloured unified-diff renderer for edits
-  config.py            # env + .env-driven Config
+  config.py            # Config (settings.json + env + .env)
+  settings.py          # ~/.terno/settings.json + .terno/settings.json loader
   core/                # message / tool / event / hook / exception types
                        # (HookEvent.PRE_TOOL_USE + PreToolUseContext live here)
   llm/                 # LLMClient protocol + Anthropic + OpenAI (streaming)

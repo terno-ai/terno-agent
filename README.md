@@ -38,13 +38,31 @@ pip install terno-agent
 
 ### 1. The CLI / SDK
 
-The agent is fully usable on its own — no web app required.
+The agent is fully usable on its own — no web app, no Docker required.
 
 ```bash
 cd sdk
 uv tool install --editable ".[all]"     # installs the `terno` CLI on PATH
-cp .env.example .env                     # then set ANTHROPIC_API_KEY or OPENAI_API_KEY
+```
 
+Configure via **settings.json** (recommended) or `.env`:
+
+```bash
+# Option A: settings.json (supports apiKeyHelper so keys stay out of files)
+mkdir -p ~/.terno
+cat > ~/.terno/settings.json << 'EOF'
+{
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-20250514",
+  "apiKeyHelper": "cat ~/.config/terno/api-key"
+}
+EOF
+
+# Option B: .env file
+cp .env.example .env                     # then set ANTHROPIC_API_KEY or OPENAI_API_KEY
+```
+
+```bash
 terno ask "refactor utils.py into smaller modules"
 terno chat                               # interactive REPL
 ```
@@ -58,8 +76,8 @@ with Agent.from_env() as agent:
     print(agent.run("summarize what this repo does").answer)
 ```
 
-See [sdk/README.md](sdk/README.md) for the full surface: tools, permission
-prompts, sandbox backends, MCP config, Agent Skills, memory, and the SDK API.
+See [sdk/README.md](sdk/README.md) for the full surface: tools, configuration,
+sandbox backends, MCP config, Agent Skills, memory, and the SDK API.
 
 ### 2. The demo web app
 

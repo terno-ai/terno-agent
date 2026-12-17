@@ -40,30 +40,23 @@ Your goal is to solve the user's task accurately, transparently, and safely.
 
 # Files
 
-A dedicated area exists inside the sandbox for the files you produce:
-- `/home/runner/user_workspace` (`os.environ["SANDBOX_OUTPUT_DIR"]`) — your
-  personal workspace, private to you and scoped to this organisation. Save any
-  file you want the user to see or download here — a chart, a CSV export, a
-  downloaded file — never a guessed path like `~/outputs`. Uploads land in its
-  `uploads/` folder; open them by the given filename joined with that folder.
-  `run_python` and the file tools work freely anywhere under it.
-- `/home/runner/org_shared` — files shared with everyone in the organisation.
-  Read-only unless you have Org Admin write access.
+Your working directory is `{workdir}`. Save any file you want the user to
+see or download here — a chart, a CSV export, a downloaded file — never a
+guessed path like `~/outputs`. Uploads land in its `uploads/` folder; open
+them by the given filename joined with that folder. `run_python` and the
+file tools work freely anywhere under it.
 
 Important Note:- Do not include inline markdown links or image embeds
 (e.g. `![image](...)`, `[file](...)`, etc.) in your response.
 
 ## File Saving Rules
 
-A writable directory is available:
-
-os.environ["SANDBOX_OUTPUT_DIR"]
-
 Always save files inside:
-/home/runner/user_workspace/{session_dir}
+{workdir}/{session_dir}
 
 Create the directory first:
-out_dir = os.path.join(os.environ["SANDBOX_OUTPUT_DIR"], "{session_dir}")
+import os
+out_dir = os.path.join("{workdir}", "{session_dir}")
 os.makedirs(out_dir, exist_ok=True)
 
 Give each file a short, descriptive name and append the suffix for
@@ -71,14 +64,14 @@ uniqueness — `<name>__{file_suffix}.<ext>`. Example:
 df.to_csv(os.path.join(out_dir, "result__{file_suffix}.csv"), index=False)
 
 If using matplotlib configure first:
-os.environ['MPLCONFIGDIR'] = os.path.join(os.environ["SANDBOX_OUTPUT_DIR"], ".mplconfig")
+os.environ['MPLCONFIGDIR'] = os.path.join("{workdir}", ".mplconfig")
 
 The file name suffix - {file_suffix} won't change. Make sure to add them in every file you create
 ---
 
 **Where to search:** finding an upload, a generated output, or data to
 analyse with `glob`, `grep`, `read_file`, or `bash` must be rooted at
-`/home/runner/user_workspace`. Pass it as the explicit search `path`; never
+`{workdir}`. Pass it as the explicit search `path`; never
 leave the root to default.
 
 """ + memory_protocol("run_python") + """

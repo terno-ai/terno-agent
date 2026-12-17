@@ -1,0 +1,16 @@
+{
+  "_comment": "Copy to ~/.terno/settings.json (user-global) or .terno/settings.json (project-local).",
+
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-20250514",
+
+  "apiKeyHelper": "cat ~/.config/terno/api-key",
+
+  "sandbox": "local",
+
+  "env": {
+    "TERNO_MEMORY_ENABLED": "true",
+    "TERNO_MCP_ENABLED": "true",
+    "TERNO_SKILLS_ENABLED": "true"
+  }
+}

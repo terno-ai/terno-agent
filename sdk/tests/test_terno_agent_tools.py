@@ -1,5 +1,4 @@
-"""Verify TernoAgent registers the right tools depending on whether a
-sandbox is provided."""
+"""Verify TernoAgent registers the right tools regardless of sandbox config."""
 
 from __future__ import annotations
 
@@ -14,10 +13,9 @@ class _DummyLLM:
         raise AssertionError("LLM should not be invoked in this test")
 
 
-def test_run_python_omitted_without_sandbox():
+def test_run_python_available_without_sandbox():
     agent = TernoAgent(_DummyLLM())
-    assert "run_python" not in agent.tools
-    # Core tools are always present:
+    assert "run_python" in agent.tools
     for name in (
         "read_file",
         "write_file",

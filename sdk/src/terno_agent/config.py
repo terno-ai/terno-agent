@@ -5,7 +5,12 @@ Precedence (highest first):
 2. Process environment variables (TERNO_*, plus ANTHROPIC_API_KEY / OPENAI_API_KEY).
 3. Variables loaded from a `.env` file in the current working directory or any
    parent directory (via python-dotenv). Existing process env wins over .env.
-4. Defaults below.
+4. JSON settings files — ``.terno/settings.json`` (project-local, searched
+   upward from CWD) and ``~/.terno/settings.json`` (user-global). Project
+   wins over user; both yield to env and .env. Supports ``apiKeyHelper``
+   (a shell command whose stdout becomes the API key), ``env`` (injected
+   vars), ``model``, ``provider``, and other recognised keys.
+5. Defaults below.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ from pathlib import Path
 from dotenv import find_dotenv, load_dotenv
 
 from terno_agent.core.exceptions import ConfigError
+from terno_agent.settings import load_settings
 
 
 @cache
@@ -65,7 +71,7 @@ class Config:
     app_version: str = ""
     request_source: str = ""
     database_url: str = ""
-    sandbox: str = "docker"  # built-ins: docker | local | none; plus any plugin name
+    sandbox: str = "local"  # built-ins: docker | local | none; plus any plugin name
     sandbox_image: str = "python:3.12-slim"
     sandbox_options: dict[str, str] = field(default_factory=dict)
     # Backend to try when the primary sandbox fails to initialize. Empty
@@ -217,6 +223,7 @@ class Config:
 
     @classmethod
     def from_env(cls) -> Config:
+        load_settings()
         load_env()
         provider = os.getenv("TERNO_LLM_PROVIDER", "anthropic").lower()
         model = os.getenv("TERNO_LLM_MODEL") or DEFAULT_MODELS.get(provider, "")
@@ -245,7 +252,7 @@ class Config:
             app_version=os.getenv("APP_VERSION", "").strip(),
             request_source=os.getenv("REQUEST_SOURCE", "").strip(),
             database_url=os.getenv("TERNO_DATABASE_URL", ""),
-            sandbox=_normalize_sandbox(os.getenv("TERNO_SANDBOX", "docker")),
+            sandbox=_normalize_sandbox(os.getenv("TERNO_SANDBOX", "local")),
             sandbox_image=os.getenv("TERNO_SANDBOX_IMAGE", "python:3.12-slim"),
             sandbox_options=_parse_sandbox_options(os.getenv("TERNO_SANDBOX_OPTIONS", "")),
             sandbox_fallback=_normalize_sandbox(os.getenv("TERNO_SANDBOX_FALLBACK", "local")),
