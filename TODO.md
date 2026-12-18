@@ -104,3 +104,13 @@ Compared: Claude Code 2.1.337 (CC), Codex 0.174.0, terno_agent `main` (7 Dec 202
 | Local models (Ollama, LM Studio) | Codex | yes |
 | Cloud tasks (run a job remotely) | Codex | later |
 | Voice conversations | Codex | no |
+
+## 4. SDK improvements
+
+| # | To do | Priority | Status |
+|---|---|---|---|
+| 31 | [ ] **Async agent loop** — add `async def run()`, `AsyncLLMClient` protocol, and `async for event in agent.stream(task)` for async frameworks (FastAPI, Django). Currently `BaseAgent.run()` blocks the thread for the entire multi-turn run. | medium | ❌ |
+| 32 | [ ] **Grouped config objects** — `TernoAgent.__init__` has 38 kwargs and `_build_config` manually copies every field. Group into sub-configs (`MemoryConfig`, `SandboxConfig`, `PermissionConfig`, `CompactionConfig`) and use `dataclasses.replace()`. | medium | ❌ |
+| 33 | [ ] **Cost/budget controls** — `UsageMeter` tracks token usage but nothing enforces limits. Add max tokens/cost/calls per run, `BudgetExceededError`, and warning thresholds (e.g. 80%) to prevent runaway agent loops. | medium | ❌ |
+| 34 | [ ] **Structured observability** — no tracing beyond `on_event`. Add optional OpenTelemetry spans for LLM calls and tool executions, per-tool timing (`elapsed_ms` in `ToolResultEvent`), cost estimation, and latency tracking. Keep OTel as optional dependency. | medium | ❌ |
+| 35 | [ ] **Reuse thread pool** — `base.py` creates a new `ThreadPoolExecutor` per parallel tool batch. Create one per `BaseAgent` instance, reuse across groups, shut down in `close()`. | low | ❌ |
