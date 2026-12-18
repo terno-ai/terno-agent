@@ -181,6 +181,48 @@ def _run_helper(command: str) -> str:
         return ""
 
 
+_INSTRUCTIONS_FILENAME = "instructions.md"
+
+
+def load_instructions() -> str:
+    """Load and concatenate instructions from user-global and project-local files.
+
+    Returns the combined text (user first, then project — project-local
+    instructions appear last so they can narrow or override user-global ones).
+    Returns an empty string if no files are found.
+    """
+    parts: list[str] = []
+    user_path = _USER_SETTINGS_DIR / _INSTRUCTIONS_FILENAME
+    if user_path.is_file():
+        try:
+            text = user_path.read_text(encoding="utf-8").strip()
+            if text:
+                parts.append(text)
+        except OSError as exc:
+            _warn(f"could not read instructions from {user_path}: {exc}")
+
+    project_path = _find_project_instructions()
+    if project_path is not None:
+        try:
+            text = project_path.read_text(encoding="utf-8").strip()
+            if text:
+                parts.append(text)
+        except OSError as exc:
+            _warn(f"could not read instructions from {project_path}: {exc}")
+
+    return "\n\n".join(parts)
+
+
+def _find_project_instructions() -> Path | None:
+    """Walk from CWD upward looking for ``.terno/instructions.md``."""
+    cwd = Path.cwd().resolve()
+    for directory in [cwd, *cwd.parents]:
+        candidate = directory / _PROJECT_DIR_NAME / _INSTRUCTIONS_FILENAME
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def _warn(message: str) -> None:
     print(f"warning: {message}", file=sys.stderr)
 
@@ -188,5 +230,6 @@ def _warn(message: str) -> None:
 __all__ = [
     "find_project_settings",
     "find_user_settings",
+    "load_instructions",
     "load_settings",
 ]

@@ -14,6 +14,7 @@ from terno_agent.settings import (
     _run_helper,
     find_project_settings,
     find_user_settings,
+    load_instructions,
     load_settings,
 )
 
@@ -207,3 +208,76 @@ def test_no_settings_files_returns_empty(
     monkeypatch.chdir(tmp_path)
     result = load_settings()
     assert result == {}
+
+
+# ----- load_instructions ---------------------------------------------------- #
+
+
+def test_load_instructions_no_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(settings_mod, "_USER_SETTINGS_DIR", tmp_path / "none")
+    monkeypatch.chdir(tmp_path)
+    assert load_instructions() == ""
+
+
+def test_load_instructions_user_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    user_dir = tmp_path / "home" / ".terno"
+    user_dir.mkdir(parents=True)
+    (user_dir / "instructions.md").write_text("Always be concise.", encoding="utf-8")
+    monkeypatch.setattr(settings_mod, "_USER_SETTINGS_DIR", user_dir)
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    assert load_instructions() == "Always be concise."
+
+
+def test_load_instructions_project_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    proj_dir = tmp_path / ".terno"
+    proj_dir.mkdir()
+    (proj_dir / "instructions.md").write_text("Use Python 3.12.", encoding="utf-8")
+    monkeypatch.setattr(settings_mod, "_USER_SETTINGS_DIR", tmp_path / "none")
+    monkeypatch.chdir(tmp_path)
+    assert load_instructions() == "Use Python 3.12."
+
+
+def test_load_instructions_both_concatenated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    user_dir = tmp_path / "user" / ".terno"
+    user_dir.mkdir(parents=True)
+    (user_dir / "instructions.md").write_text("User rules.", encoding="utf-8")
+    proj_dir = tmp_path / "proj" / ".terno"
+    proj_dir.mkdir(parents=True)
+    (proj_dir / "instructions.md").write_text("Project rules.", encoding="utf-8")
+    monkeypatch.setattr(settings_mod, "_USER_SETTINGS_DIR", user_dir)
+    monkeypatch.chdir(tmp_path / "proj")
+    result = load_instructions()
+    assert "User rules." in result
+    assert "Project rules." in result
+    # User comes first, project second (so project can narrow/override)
+    assert result.index("User rules.") < result.index("Project rules.")
+
+
+def test_load_instructions_project_walks_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    grandparent = tmp_path / "a"
+    (grandparent / ".terno").mkdir(parents=True)
+    (grandparent / ".terno" / "instructions.md").write_text(
+        "Found me.", encoding="utf-8"
+    )
+    child = grandparent / "b" / "c"
+    child.mkdir(parents=True)
+    monkeypatch.setattr(settings_mod, "_USER_SETTINGS_DIR", tmp_path / "none")
+    monkeypatch.chdir(child)
+    assert load_instructions() == "Found me."
+
+
+def test_load_instructions_empty_file_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    proj_dir = tmp_path / ".terno"
+    proj_dir.mkdir()
+    (proj_dir / "instructions.md").write_text("   \n  \n  ", encoding="utf-8")
+    monkeypatch.setattr(settings_mod, "_USER_SETTINGS_DIR", tmp_path / "none")
+    monkeypatch.chdir(tmp_path)
+    assert load_instructions() == ""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import os
 from typing import Any
 
 from terno_agent.core.exceptions import ConfigError, LLMError
@@ -34,7 +35,21 @@ class AnthropicClient:
                 "anthropic package not installed. "
                 "Install with: pip install 'terno-agent[anthropic]'"
             ) from exc
-        self._client = Anthropic(api_key=api_key) if api_key else Anthropic()
+        self._is_vertex = bool(os.environ.get("ANTHROPIC_VERTEX_BASE_URL"))
+        if self._is_vertex:
+            from anthropic import AnthropicVertex
+            vertex_kwargs: dict[str, Any] = {}
+            if os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID"):
+                vertex_kwargs["project_id"] = os.environ["ANTHROPIC_VERTEX_PROJECT_ID"]
+            if os.environ.get("CLOUD_ML_REGION"):
+                vertex_kwargs["region"] = os.environ["CLOUD_ML_REGION"]
+            if api_key:
+                vertex_kwargs["access_token"] = api_key
+            self._client = AnthropicVertex(**vertex_kwargs)
+        elif api_key:
+            self._client = Anthropic(api_key=api_key)
+        else:
+            self._client = Anthropic()
         self.model = model
 
     def complete(
@@ -50,10 +65,11 @@ class AnthropicClient:
         kwargs: dict[str, Any] = {
             "model": self.model,
             "max_tokens": max_tokens,
-            "temperature": temperature,
             "system": system or "",
             "messages": [_to_anthropic(m) for m in history],
         }
+        if not self._is_vertex:
+            kwargs["extra_body"] = {"temperature": temperature}
         tool_schemas = [_tool_to_anthropic(t) for t in (tools or [])]
         if tool_schemas:
             kwargs["tools"] = tool_schemas

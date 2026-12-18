@@ -49,6 +49,7 @@ from terno_agent.memory.retriever import MemoryRetriever
 from terno_agent.memory.store import MemoryStore
 from terno_agent.memory.tools import SearchMemoryTool
 from terno_agent.prompts.prompt import SYSTEM_PROMPT
+from terno_agent.settings import load_instructions
 from terno_agent.rag.embeddings import create_embedding_client
 from terno_agent.rag.vector_store import create_vector_store
 from terno_agent.sandbox.base import Sandbox
@@ -95,6 +96,7 @@ class TernoAgent(BaseAgent):
         llm: LLMClient,
         *,
         system_prompt: str | None = None,
+        instructions: str | None = None,
         session_dir: str = "",
         file_suffix: str = "",
         workdir: Path | None = None,
@@ -291,17 +293,13 @@ class TernoAgent(BaseAgent):
         if self.permission_hook is not None:
             hooks.register(HookEvent.PRE_TOOL_USE, self.permission_hook)
 
-        # Only the default prompt carries ``{session_dir}``/``{file_suffix}``
-        # placeholders, so format it here; a caller-supplied ``system_prompt``
-        # is used verbatim (it may legitimately contain literal braces).
         base_prompt = (
             system_prompt
             if system_prompt is not None
-            else SYSTEM_PROMPT.format(
-                workdir=self.workdir, session_dir=session_dir, file_suffix=file_suffix,
-            )
+            else SYSTEM_PROMPT.format(workdir=self.workdir)
         )
 
+        base_prompt = _with_instructions(base_prompt, instructions)
         prompt = _with_skill_catalog(base_prompt, self.skill_catalog)
         index = deferred_index(deferred)
         if index:
@@ -754,6 +752,20 @@ def _build_memory_context(
     return MemoryContextProvider(
         user_root, org_root=org_root, session_id=config.session_id
     )
+
+
+def _with_instructions(system_prompt: str, explicit: str | None) -> str:
+    """Append instructions from files and/or the explicit kwarg."""
+    file_instructions = load_instructions()
+    parts: list[str] = []
+    if file_instructions:
+        parts.append(file_instructions)
+    if explicit:
+        parts.append(explicit)
+    if not parts:
+        return system_prompt
+    combined = "\n\n".join(parts)
+    return f"{system_prompt}\n\n---\n# Additional Instructions\n\n{combined}"
 
 
 def _with_skill_catalog(system_prompt: str, catalog: SkillCatalog) -> str:

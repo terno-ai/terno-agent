@@ -33,3 +33,23 @@ def test_run_python_available_without_sandbox():
 def test_run_python_registered_with_sandbox():
     agent = TernoAgent(_DummyLLM(), sandbox=LocalSandbox())
     assert "run_python" in agent.tools
+
+
+def test_instructions_kwarg_appended_to_prompt():
+    agent = TernoAgent(_DummyLLM(), instructions="Always reply in French.")
+    assert "# Additional Instructions" in agent.system_prompt
+    assert "Always reply in French." in agent.system_prompt
+
+
+def test_instructions_file_and_kwarg_combined(tmp_path, monkeypatch):
+    from terno_agent import settings as settings_mod
+
+    proj_dir = tmp_path / ".terno"
+    proj_dir.mkdir()
+    (proj_dir / "instructions.md").write_text("From file.", encoding="utf-8")
+    monkeypatch.setattr(settings_mod, "_USER_SETTINGS_DIR", tmp_path / "none")
+    monkeypatch.chdir(tmp_path)
+    agent = TernoAgent(_DummyLLM(), instructions="From kwarg.")
+    assert "From file." in agent.system_prompt
+    assert "From kwarg." in agent.system_prompt
+    assert agent.system_prompt.index("From file.") < agent.system_prompt.index("From kwarg.")

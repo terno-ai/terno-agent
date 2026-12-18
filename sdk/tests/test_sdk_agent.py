@@ -73,6 +73,8 @@ def test_agent_run_delegates_to_terno_agent(monkeypatch):
 def test_agent_from_env_uses_config(monkeypatch):
     monkeypatch.setenv("TERNO_LLM_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env")
+    monkeypatch.setattr("terno_agent.config.load_settings", lambda: {})
+    monkeypatch.delenv("TERNO_LLM_API_KEY", raising=False)
 
     captured: dict[str, Config] = {}
     monkeypatch.setattr(
