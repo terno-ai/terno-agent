@@ -26,14 +26,20 @@ from terno_agent.llm.base import LLMResponse, TextDeltaCallback
 class OpenAIClient:
     """Wraps `openai.OpenAI` and translates to/from neutral messages."""
 
-    def __init__(self, *, api_key: str | None = None, model: str) -> None:
+    def __init__(
+        self, *, api_key: str | None = None, model: str, max_retries: int = 2,
+    ) -> None:
         try:
             from openai import OpenAI
         except ImportError as exc:
             raise ConfigError(
                 "openai package not installed. Install with: pip install 'terno-agent[openai]'"
             ) from exc
-        self._client = OpenAI(api_key=api_key) if api_key else OpenAI()
+        self._client = (
+            OpenAI(api_key=api_key, max_retries=max_retries)
+            if api_key
+            else OpenAI(max_retries=max_retries)
+        )
         self.model = model
 
     def complete(

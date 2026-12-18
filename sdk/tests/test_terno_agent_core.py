@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -201,23 +202,23 @@ def test_wrap_memory_extractor_skips_on_cancel():
 
 # ── _warn_no_sandbox ─────────────────────────────────────────────── #
 
-def test_warn_no_sandbox_primary_only(capsys):
-    _warn_no_sandbox("docker", SandboxError("docker gone"), fallback_tried=None)
-    err = capsys.readouterr().err
-    assert "docker" in err
-    assert "docker gone" in err
+def test_warn_no_sandbox_primary_only(caplog):
+    with caplog.at_level(logging.DEBUG, logger="terno_agent.agents.terno"):
+        _warn_no_sandbox("docker", SandboxError("docker gone"), fallback_tried=None)
+    assert "docker" in caplog.text
+    assert "docker gone" in caplog.text
 
 
-def test_warn_no_sandbox_with_fallback(capsys):
-    _warn_no_sandbox(
-        "docker",
-        SandboxError("docker gone"),
-        fallback_tried=("local", SandboxError("local fail")),
-    )
-    err = capsys.readouterr().err
-    assert "docker gone" in err
-    assert "local fail" in err
-    assert "fallback" in err
+def test_warn_no_sandbox_with_fallback(caplog):
+    with caplog.at_level(logging.DEBUG, logger="terno_agent.agents.terno"):
+        _warn_no_sandbox(
+            "docker",
+            SandboxError("docker gone"),
+            fallback_tried=("local", SandboxError("local fail")),
+        )
+    assert "docker gone" in caplog.text
+    assert "local fail" in caplog.text
+    assert "fallback" in caplog.text
 
 
 # ── TernoAgent constructor validation ────────────────────────────── #
@@ -390,34 +391,35 @@ def test_init_sandbox_primary_success(mock_cs):
 
 
 @patch("terno_agent.agents.terno.create_sandbox")
-def test_init_sandbox_fallback(mock_cs, capsys):
+def test_init_sandbox_fallback(mock_cs, caplog):
     from terno_agent.agents.terno import _init_sandbox
     fallback_sb = MagicMock()
     mock_cs.side_effect = [SandboxError("docker fail"), fallback_sb]
     config = Config(llm_api_key="k", sandbox="docker", sandbox_fallback="local")
-    result = _init_sandbox(config)
+    with caplog.at_level(logging.DEBUG, logger="terno_agent.agents.terno"):
+        result = _init_sandbox(config)
     assert result is fallback_sb
-    err = capsys.readouterr().err
-    assert "falling back" in err
+    assert "falling back" in caplog.text
 
 
 @patch("terno_agent.agents.terno.create_sandbox")
-def test_init_sandbox_both_fail(mock_cs, capsys):
+def test_init_sandbox_both_fail(mock_cs, caplog):
     from terno_agent.agents.terno import _init_sandbox
     mock_cs.side_effect = [SandboxError("docker fail"), SandboxError("local fail")]
     config = Config(llm_api_key="k", sandbox="docker", sandbox_fallback="local")
-    result = _init_sandbox(config)
+    with caplog.at_level(logging.DEBUG, logger="terno_agent.agents.terno"):
+        result = _init_sandbox(config)
     assert result is None
-    err = capsys.readouterr().err
-    assert "fallback" in err
+    assert "fallback" in caplog.text
 
 
 @patch("terno_agent.agents.terno.create_sandbox")
-def test_init_sandbox_no_fallback(mock_cs, capsys):
+def test_init_sandbox_no_fallback(mock_cs, caplog):
     from terno_agent.agents.terno import _init_sandbox
     mock_cs.side_effect = SandboxError("broken")
     config = Config(llm_api_key="k", sandbox="docker", sandbox_fallback="")
-    result = _init_sandbox(config)
+    with caplog.at_level(logging.DEBUG, logger="terno_agent.agents.terno"):
+        result = _init_sandbox(config)
     assert result is None
 
 
@@ -449,13 +451,13 @@ def test_select_mcp_no_require_unsupported(mock_sms):
 
 # ── _build_background ─────────────────────────────────────────────── #
 
-def test_build_background_no_sandbox(capsys):
+def test_build_background_no_sandbox(caplog):
     from terno_agent.agents.terno import _build_background
     config = Config(llm_api_key="k")
-    result = _build_background(config, None, workdir=Path("/tmp"))
+    with caplog.at_level(logging.DEBUG, logger="terno_agent.agents.terno"):
+        result = _build_background(config, None, workdir=Path("/tmp"))
     assert result is None
-    err = capsys.readouterr().err
-    assert "no sandbox" in err
+    assert "no sandbox" in caplog.text
 
 
 def test_build_background_with_sandbox():

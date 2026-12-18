@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from terno_agent.agents import terno as terno_mod
@@ -48,18 +50,21 @@ def _cfg(**overrides) -> Config:
     return Config(**base)
 
 
-def test_primary_succeeds_no_fallback_attempted(monkeypatch, capsys):
+LOGGER_NAME = "terno_agent.agents.terno"
+
+
+def test_primary_succeeds_no_fallback_attempted(monkeypatch, caplog):
     sb = _StubSandbox("docker-ok")
     monkeypatch.setattr(
         terno_mod, "create_sandbox", _scripted_factory({"docker": sb})
     )
-    result = _init_sandbox(_cfg())
+    with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
+        result = _init_sandbox(_cfg())
     assert result is sb
-    captured = capsys.readouterr()
-    assert captured.err == ""
+    assert caplog.text == ""
 
 
-def test_falls_back_to_local_when_docker_unavailable(monkeypatch, capsys):
+def test_falls_back_to_local_when_docker_unavailable(monkeypatch, caplog):
     local_sb = _StubSandbox("local-ok")
     monkeypatch.setattr(
         terno_mod,
@@ -71,57 +76,53 @@ def test_falls_back_to_local_when_docker_unavailable(monkeypatch, capsys):
             }
         ),
     )
-    result = _init_sandbox(_cfg())
+    with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
+        result = _init_sandbox(_cfg())
     assert result is local_sb
-    captured = capsys.readouterr()
-    # Notice, not warning. No mention of "run_python disabled".
-    assert "notice:" in captured.err
-    assert "falling back to 'local'" in captured.err
-    assert "warning" not in captured.err
+    assert "falling back to 'local'" in caplog.text
+    assert any(r.levelno == logging.INFO for r in caplog.records)
 
 
-def test_fallback_disabled_emits_warning_and_returns_none(monkeypatch, capsys):
+def test_fallback_disabled_emits_warning_and_returns_none(monkeypatch, caplog):
     monkeypatch.setattr(
         terno_mod,
         "create_sandbox",
         _scripted_factory({"docker": SandboxError("daemon unreachable")}),
     )
-    result = _init_sandbox(_cfg(sandbox_fallback=""))
+    with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
+        result = _init_sandbox(_cfg(sandbox_fallback=""))
     assert result is None
-    captured = capsys.readouterr()
-    assert "warning:" in captured.err
-    assert "run_python will use a local subprocess fallback" in captured.err
+    assert any(r.levelno == logging.WARNING for r in caplog.records)
+    assert "run_python will use a local subprocess fallback" in caplog.text
 
 
-def test_fallback_none_acts_as_disabled(monkeypatch, capsys):
+def test_fallback_none_acts_as_disabled(monkeypatch, caplog):
     monkeypatch.setattr(
         terno_mod,
         "create_sandbox",
         _scripted_factory({"docker": SandboxError("nope")}),
     )
-    result = _init_sandbox(_cfg(sandbox_fallback="none"))
+    with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
+        result = _init_sandbox(_cfg(sandbox_fallback="none"))
     assert result is None
-    captured = capsys.readouterr()
-    assert "warning:" in captured.err
-    # Should not have tried "none" as a fallback kind.
-    assert "fallback 'none'" not in captured.err
+    assert any(r.levelno == logging.WARNING for r in caplog.records)
+    assert "fallback 'none'" not in caplog.text
 
 
-def test_fallback_equal_to_primary_is_a_noop(monkeypatch, capsys):
+def test_fallback_equal_to_primary_is_a_noop(monkeypatch, caplog):
     monkeypatch.setattr(
         terno_mod,
         "create_sandbox",
         _scripted_factory({"docker": SandboxError("nope")}),
     )
-    result = _init_sandbox(_cfg(sandbox_fallback="docker"))
+    with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
+        result = _init_sandbox(_cfg(sandbox_fallback="docker"))
     assert result is None
-    captured = capsys.readouterr()
-    assert "warning:" in captured.err
-    # We should not have logged that 'docker' was tried as a fallback.
-    assert "fallback 'docker'" not in captured.err
+    assert any(r.levelno == logging.WARNING for r in caplog.records)
+    assert "fallback 'docker'" not in caplog.text
 
 
-def test_both_fail_warning_lists_both(monkeypatch, capsys):
+def test_both_fail_warning_lists_both(monkeypatch, caplog):
     monkeypatch.setattr(
         terno_mod,
         "create_sandbox",
@@ -132,15 +133,15 @@ def test_both_fail_warning_lists_both(monkeypatch, capsys):
             }
         ),
     )
-    result = _init_sandbox(_cfg())
+    with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
+        result = _init_sandbox(_cfg())
     assert result is None
-    captured = capsys.readouterr()
-    assert "warning:" in captured.err
-    assert "docker" in captured.err
-    assert "fallback 'local'" in captured.err
+    assert any(r.levelno == logging.WARNING for r in caplog.records)
+    assert "docker" in caplog.text
+    assert "fallback 'local'" in caplog.text
 
 
-def test_sandbox_none_short_circuits(monkeypatch, capsys):
+def test_sandbox_none_short_circuits(monkeypatch, caplog):
     called: list[str] = []
 
     def should_not_be_called(kind: str, **_options):
@@ -148,9 +149,10 @@ def test_sandbox_none_short_circuits(monkeypatch, capsys):
         raise AssertionError("create_sandbox must not be called when sandbox='none'")
 
     monkeypatch.setattr(terno_mod, "create_sandbox", should_not_be_called)
-    assert _init_sandbox(_cfg(sandbox="none")) is None
+    with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
+        assert _init_sandbox(_cfg(sandbox="none")) is None
     assert called == []
-    assert capsys.readouterr().err == ""
+    assert caplog.text == ""
 
 
 def test_env_default_includes_local_fallback(monkeypatch):

@@ -142,7 +142,7 @@ def test_create_anthropic_client(monkeypatch: pytest.MonkeyPatch):
         mock_cls,
     )
     client = create_llm_client("anthropic", model="test-model", api_key="key")
-    mock_cls.assert_called_once_with(api_key="key", model="test-model")
+    mock_cls.assert_called_once_with(api_key="key", model="test-model", max_retries=2)
     assert client is mock_cls.return_value
 
 
@@ -153,7 +153,7 @@ def test_create_openai_client(monkeypatch: pytest.MonkeyPatch):
         mock_cls,
     )
     client = create_llm_client("openai", model="gpt-4o", api_key="key")
-    mock_cls.assert_called_once_with(api_key="key", model="gpt-4o")
+    mock_cls.assert_called_once_with(api_key="key", model="gpt-4o", max_retries=2)
     assert client is mock_cls.return_value
 
 

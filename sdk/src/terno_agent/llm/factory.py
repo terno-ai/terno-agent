@@ -9,6 +9,7 @@ def create_llm_client(
     model: str,
     api_key: str | None = None,
     *,
+    max_retries: int = 2,
     provisioner_url: str | None = None,
     app_version: str | None = None,
     request_source: str | None = None,
@@ -24,11 +25,11 @@ def create_llm_client(
     if provider == "anthropic":
         from terno_agent.llm.anthropic_client import AnthropicClient
 
-        return AnthropicClient(api_key=api_key, model=model)
+        return AnthropicClient(api_key=api_key, model=model, max_retries=max_retries)
     if provider == "openai":
         from terno_agent.llm.openai_client import OpenAIClient
 
-        return OpenAIClient(api_key=api_key, model=model)
+        return OpenAIClient(api_key=api_key, model=model, max_retries=max_retries)
     if provider in ("terno", "provisioner"):
         from terno_agent.llm.terno_llm import TernoLLMClient
 

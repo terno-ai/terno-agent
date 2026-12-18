@@ -47,7 +47,7 @@ class TestAnthropicClientInit:
             client = mod.AnthropicClient(api_key="sk-test", model="claude-sonnet-4-6")
         assert client.model == "claude-sonnet-4-6"
         assert client._is_vertex is False
-        fake_cls.assert_called_once_with(api_key="sk-test")
+        fake_cls.assert_called_once_with(api_key="sk-test", max_retries=2)
 
     def test_standard_init_no_key(self, monkeypatch):
         monkeypatch.delenv("ANTHROPIC_VERTEX_BASE_URL", raising=False)
@@ -57,7 +57,7 @@ class TestAnthropicClientInit:
             import terno_agent.llm.anthropic_client as mod
             reload(mod)
             client = mod.AnthropicClient(model="claude-sonnet-4-6")
-        fake_cls.assert_called_once_with()
+        fake_cls.assert_called_once_with(max_retries=2)
 
     def test_vertex_init(self, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_VERTEX_BASE_URL", "https://proxy.example.com")
@@ -72,7 +72,7 @@ class TestAnthropicClientInit:
             client = mod.AnthropicClient(api_key="token-xyz", model="claude-sonnet-4-6")
         assert client._is_vertex is True
         fake_vertex_cls.assert_called_once_with(
-            project_id="proj-123", region="us-east5", access_token="token-xyz"
+            max_retries=2, project_id="proj-123", region="us-east5", access_token="token-xyz"
         )
 
     def test_vertex_init_no_optional_env(self, monkeypatch):
@@ -86,7 +86,7 @@ class TestAnthropicClientInit:
             import terno_agent.llm.anthropic_client as mod
             reload(mod)
             mod.AnthropicClient(model="m")
-        fake_vertex_cls.assert_called_once_with()
+        fake_vertex_cls.assert_called_once_with(max_retries=2)
 
     def test_import_error_raises_config_error(self, monkeypatch):
         monkeypatch.delenv("ANTHROPIC_VERTEX_BASE_URL", raising=False)
@@ -94,7 +94,7 @@ class TestAnthropicClientInit:
         with patch.object(mod, "__name__", mod.__name__):
             original_init = mod.AnthropicClient.__init__
 
-            def _broken_init(self, *, api_key=None, model):
+            def _broken_init(self, *, api_key=None, model, max_retries=2):
                 raise ConfigError("anthropic package not installed. Install with: pip install 'terno-agent[anthropic]'")
 
             with patch.object(mod.AnthropicClient, "__init__", _broken_init):
@@ -345,7 +345,7 @@ class TestOpenAIClientInit:
             reload(mod)
             client = mod.OpenAIClient(api_key="sk-openai", model="gpt-4o")
         assert client.model == "gpt-4o"
-        fake_cls.assert_called_once_with(api_key="sk-openai")
+        fake_cls.assert_called_once_with(api_key="sk-openai", max_retries=2)
 
     def test_init_no_key(self):
         fake_cls = MagicMock()
@@ -355,7 +355,7 @@ class TestOpenAIClientInit:
             import terno_agent.llm.openai_client as mod
             reload(mod)
             mod.OpenAIClient(model="gpt-4o")
-        fake_cls.assert_called_once_with()
+        fake_cls.assert_called_once_with(max_retries=2)
 
 
 class TestOpenAIComplete:

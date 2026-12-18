@@ -10,8 +10,10 @@ working directory, but get a caller-supplied system prompt.
 from __future__ import annotations
 
 import atexit
-import sys
+import logging
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 from terno_agent.agents.base import AgentRun, BaseAgent
 from terno_agent.background import (
@@ -389,16 +391,15 @@ class TernoAgent(BaseAgent):
         # memory exists and where to read/write it with the file tools.
         if self.memory_context is not None:
             block = self.memory_context.context_block()
-            print(
-                f"[memory] injecting memory context this turn "
-                f"({len(block)} chars):\n{block}\n[memory] --- end context ---"
+            logger.debug(
+                "injecting memory context this turn (%d chars)", len(block),
             )
             if block:
                 extra_context = (
                     block if not extra_context else f"{block}\n\n---\n{extra_context}"
                 )
         elif self.memory_context is None:
-            print("[memory] no memory_context on this agent — nothing injected")
+            logger.debug("no memory_context on this agent — nothing injected")
         if self.background is not None:
             try:
                 block = self.background.context_block()
@@ -700,10 +701,7 @@ def _build_memory(
             model=config.embedding_model,
         )
     except Exception as exc:
-        print(
-            f"warning: memory disabled — could not build embedding client: {exc}",
-            file=sys.stderr,
-        )
+        logger.warning("memory disabled — could not build embedding client: %s", exc)
         return (None, None, None)
     vector_store = None
     if config.vector_backend != "file":
@@ -716,10 +714,9 @@ def _build_memory(
                 collection=config.milvus_collection,
             )
         except Exception as exc:
-            print(
-                f"warning: falling back to file vector store — could not build "
-                f"{config.vector_backend!r} backend: {exc}",
-                file=sys.stderr,
+            logger.warning(
+                "falling back to file vector store — could not build %r backend: %s",
+                config.vector_backend, exc,
             )
     store = MemoryStore(workdir=workdir, embedder=embedder, vector_store=vector_store)
     retriever = MemoryRetriever(store=store, k=config.memory_top_k)
@@ -745,7 +742,7 @@ def _build_memory_context(
     folder paths into each turn. Returns ``None`` when disabled.
     """
     if not config.file_memory_enabled:
-        print("[memory] file_memory_enabled=False → no memory context wired")
+        logger.debug("file_memory_enabled=False — no memory context wired")
         return None
     # The caller (the app server, which authenticated the user) passes
     # already-resolved, already-authorized memory folders. When unset, fall
@@ -760,9 +757,9 @@ def _build_memory_context(
     # over the config field; fall back to the config value, then to none.
     org_source = org_workdir or config.org_memory_root or None
     org_root = Path(org_source).expanduser().resolve() if org_source else None
-    print(
-        f"[memory] file memory ON → user_root={user_root} org_root={org_root} "
-        f"session_id={config.session_id!r}"
+    logger.debug(
+        "file memory ON — user_root=%s org_root=%s session_id=%r",
+        user_root, org_root, config.session_id,
     )
     return MemoryContextProvider(
         user_root, org_root=org_root, session_id=config.session_id
@@ -897,7 +894,7 @@ def _select_mcp_session_factory(config: Config, sandbox: Sandbox | None):
 
 
 def _warn(message: str) -> None:
-    print(f"warning: {message}", file=sys.stderr)
+    logger.warning("%s", message)
 
 
 def _init_sandbox(config: Config) -> Sandbox | None:
@@ -924,11 +921,10 @@ def _init_sandbox(config: Config) -> Sandbox | None:
         except SandboxError as fallback_exc:
             _warn_no_sandbox(primary, primary_exc, fallback_tried=(fallback, fallback_exc))
             return None
-        print(
-            f"notice: sandbox {primary!r} unavailable — falling back to "
-            f"{fallback!r}. Set TERNO_SANDBOX={fallback} (or "
-            "TERNO_SANDBOX_FALLBACK=none) to silence this notice.",
-            file=sys.stderr,
+        logger.info(
+            "sandbox %r unavailable — falling back to %r. "
+            "Set TERNO_SANDBOX=%s (or TERNO_SANDBOX_FALLBACK=none) to silence this.",
+            primary, fallback, fallback,
         )
         return sb
 
@@ -943,8 +939,8 @@ def _warn_no_sandbox(
     if fallback_tried is not None:
         fb_name, fb_exc = fallback_tried
         detail += f"; fallback {fb_name!r} also failed ({fb_exc})"
-    print(
-        f"warning: {detail}. run_python will use a local subprocess fallback. "
-        "Set TERNO_SANDBOX=local or TERNO_SANDBOX=none to silence this warning.",
-        file=sys.stderr,
+    logger.warning(
+        "%s. run_python will use a local subprocess fallback. "
+        "Set TERNO_SANDBOX=local or TERNO_SANDBOX=none to silence this.",
+        detail,
     )

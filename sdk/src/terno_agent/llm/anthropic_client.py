@@ -27,7 +27,9 @@ from terno_agent.llm.base import LLMResponse, TextDeltaCallback
 class AnthropicClient:
     """Wraps `anthropic.Anthropic` and translates to/from neutral messages."""
 
-    def __init__(self, *, api_key: str | None = None, model: str) -> None:
+    def __init__(
+        self, *, api_key: str | None = None, model: str, max_retries: int = 2,
+    ) -> None:
         try:
             from anthropic import Anthropic
         except ImportError as exc:
@@ -45,11 +47,11 @@ class AnthropicClient:
                 vertex_kwargs["region"] = os.environ["CLOUD_ML_REGION"]
             if api_key:
                 vertex_kwargs["access_token"] = api_key
-            self._client = AnthropicVertex(**vertex_kwargs)
+            self._client = AnthropicVertex(max_retries=max_retries, **vertex_kwargs)
         elif api_key:
-            self._client = Anthropic(api_key=api_key)
+            self._client = Anthropic(api_key=api_key, max_retries=max_retries)
         else:
-            self._client = Anthropic()
+            self._client = Anthropic(max_retries=max_retries)
         self.model = model
 
     def complete(
