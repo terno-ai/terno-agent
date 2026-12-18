@@ -314,6 +314,13 @@ class Agent:
         manager = getattr(self._agent, "mcp_manager", None)
         if manager is not None:
             manager.shutdown()
+        for tool in getattr(self._agent, "tools", {}).values():
+            closer = getattr(tool, "close", None)
+            if callable(closer):
+                try:
+                    closer()
+                except Exception:
+                    pass
 
     def __enter__(self) -> Agent:
         return self

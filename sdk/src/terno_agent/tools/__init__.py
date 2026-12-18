@@ -12,6 +12,8 @@ from terno_agent.tools.background import (
     background_tools,
 )
 from terno_agent.tools.code_exec import RunPythonTool
+from terno_agent.tools.list_dir import ListDirectoryTool
+from terno_agent.tools.python_repl import PythonReplTool
 from terno_agent.tools.files import EditFileTool, ReadFileTool, WriteFileTool
 from terno_agent.tools.memory import MemoryContextProvider
 from terno_agent.tools.monitor import MonitorTool
@@ -22,6 +24,7 @@ from terno_agent.tools.schedules import (
     schedule_tools,
 )
 from terno_agent.tools.search import GlobTool, GrepTool
+from terno_agent.tools.sql_query import SqlQueryTool
 from terno_agent.tools.shell import BashTool
 from terno_agent.tools.subagent import SpawnAgentTool
 from terno_agent.tools.tasks import (
@@ -54,10 +57,13 @@ __all__ = [
     "Question",
     "QuestionOption",
     "ReadFileTool",
+    "ListDirectoryTool",
+    "PythonReplTool",
     "RunPythonTool",
     "Schedule",
     "ScheduleStore",
     "schedule_tools",
+    "SqlQueryTool",
     "SpawnAgentTool",
     "Task",
     "TaskCreateTool",

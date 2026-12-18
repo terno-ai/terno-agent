@@ -59,6 +59,9 @@ from terno_agent.skills import ActivateSkillTool, Skill, SkillCatalog, discover_
 from terno_agent.tools.ask_user import AskCallback, AskUserTool
 from terno_agent.tools.background import background_tools
 from terno_agent.tools.code_exec import RunPythonTool
+from terno_agent.tools.list_dir import ListDirectoryTool
+from terno_agent.tools.python_repl import PythonReplTool
+from terno_agent.tools.sql_query import SqlQueryTool
 from terno_agent.tools.files import EditFileTool, ReadFileTool, WriteFileTool
 from terno_agent.tools.memory import MemoryContextProvider
 from terno_agent.tools.monitor import MonitorTool
@@ -132,6 +135,7 @@ class TernoAgent(BaseAgent):
         parallel_tool_calls: bool = True,
         max_parallel_tools: int = 4,
         tool_thread_cleanup=None,
+        database_url: str = "",
     ) -> None:
         self.workdir = (workdir or Path.cwd()).resolve()
         if max_parallel_tools <= 0:
@@ -197,6 +201,7 @@ class TernoAgent(BaseAgent):
             EditFileTool(workdir=self.workdir, sandbox=sandbox),
             GlobTool(workdir=self.workdir, sandbox=sandbox),
             GrepTool(workdir=self.workdir, sandbox=sandbox),
+            ListDirectoryTool(workdir=self.workdir),
             BashTool(
                 workdir=self.workdir,
                 default_timeout_s=bash_timeout_s,
@@ -248,6 +253,15 @@ class TernoAgent(BaseAgent):
                 **raw_output,
             )
         )
+        tools.append(
+            PythonReplTool(
+                workdir=self.workdir,
+                timeout_s=run_python_timeout_s,
+                cancel_token=token,
+            )
+        )
+        if database_url:
+            tools.append(SqlQueryTool(database_url))
         if self.skill_catalog.skills:
             tools.append(ActivateSkillTool(self.skill_catalog))
         # MCP tools are either sent in full (default) or deferred behind
@@ -610,6 +624,7 @@ class TernoAgent(BaseAgent):
             tool_output_limiter=_build_tool_output_limiter(
                 config, workdir=resolved_workdir, sandbox=sandbox
             ),
+            database_url=config.database_url,
         )
 
     # ----- Convenience --------------------------------------------------- #
