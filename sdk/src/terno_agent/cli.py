@@ -120,6 +120,23 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     research.set_defaults(func=_cmd_deep_research)
 
+    login = sub.add_parser(
+        "login",
+        help="Authenticate with the Anthropic API (via `ant auth login` or API key).",
+    )
+    login.add_argument(
+        "--api-key",
+        action="store_true",
+        help="Prompt for an API key instead of using `ant auth login`.",
+    )
+    login.set_defaults(func=_cmd_login)
+
+    auth_status = sub.add_parser(
+        "auth-status",
+        help="Show current authentication method and status.",
+    )
+    auth_status.set_defaults(func=_cmd_auth_status)
+
     return p
 
 
@@ -358,6 +375,182 @@ def _shutdown_mcp(agent: TernoAgent) -> None:
 
 def _cmd_config(_args: argparse.Namespace) -> int:
     print(Config.from_env().display())
+    return 0
+
+
+def _cmd_login(args: argparse.Namespace) -> int:
+    import getpass
+    import shutil
+
+    console = Console()
+
+    if args.api_key:
+        return _login_with_api_key(console)
+
+    ant_path = shutil.which("ant")
+    if ant_path:
+        console.print("[bold]Authenticating via `ant auth login`...[/]\n")
+        console.print(
+            "[dim]This will open a browser (or print a URL if no browser is "
+            "available). Sign in at platform.claude.com and approve the request.[/]\n"
+        )
+        import subprocess
+
+        result = subprocess.run([ant_path, "auth", "login", "--no-browser"], check=False)
+        if result.returncode == 0:
+            console.print("\n[bold green]Login successful![/]")
+            console.print(
+                "[dim]The Anthropic SDK will pick up the stored credentials "
+                "automatically. No API key needed.[/]"
+            )
+            return 0
+        console.print(
+            f"\n[bold red]`ant auth login` exited with code {result.returncode}.[/]"
+        )
+        console.print("[dim]Falling back to API key login...[/]\n")
+
+    else:
+        console.print(
+            "[dim]`ant` CLI not found. Install it for browser-based SSO login:[/]"
+        )
+        console.print("[dim]  brew install anthropics/tap/ant  (macOS)[/]")
+        console.print(
+            "[dim]  go install github.com/anthropics/anthropic-cli/v2/cmd/ant@latest  (any OS with Go)[/]"
+        )
+        console.print()
+
+    return _login_with_api_key(console)
+
+
+def _login_with_api_key(console: Console) -> int:
+    import getpass
+    import json
+    from pathlib import Path
+
+    console.print("[bold]API key login[/]")
+    console.print(
+        "[dim]Create an API key at https://platform.claude.com/keys/api-keys[/]\n"
+    )
+    try:
+        key = getpass.getpass("API key (input hidden): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        console.print("\n[dim]Cancelled.[/]")
+        return 1
+    if not key:
+        console.print("[bold red]No key provided.[/]")
+        return 1
+
+    try:
+        from anthropic import Anthropic
+
+        client = Anthropic(api_key=key)
+        response = client.messages.create(
+            model="claude-haiku-4-5",
+            max_tokens=16,
+            messages=[{"role": "user", "content": "Say hi"}],
+        )
+        console.print("[bold green]Key verified![/]")
+    except Exception as exc:
+        console.print(f"[bold red]Key verification failed:[/] {exc}")
+        console.print("[dim]Saving anyway — you can re-run `terno login` later.[/]")
+
+    settings_dir = Path("~/.terno").expanduser()
+    settings_dir.mkdir(parents=True, exist_ok=True)
+    settings_path = settings_dir / "settings.json"
+
+    existing: dict = {}
+    if settings_path.is_file():
+        try:
+            existing = json.loads(settings_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    existing["apiKey"] = key
+    existing.pop("apiKeyHelper", None)
+    existing.pop("env", None)
+
+    settings_path.write_text(
+        json.dumps(existing, indent=2) + "\n", encoding="utf-8"
+    )
+    settings_path.chmod(0o600)
+    console.print(f"[dim]Saved to {settings_path}[/]")
+    return 0
+
+
+def _cmd_auth_status(_args: argparse.Namespace) -> int:
+    import os
+    import shutil
+    from pathlib import Path
+
+    console = Console()
+    console.print("[bold]Authentication status[/]\n")
+
+    has_api_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
+    has_auth_token = bool(os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    has_ant = shutil.which("ant") is not None
+    has_ant_profile = (Path("~/.config/anthropic/credentials").expanduser()).is_dir()
+
+    settings_dir = Path("~/.terno").expanduser()
+    settings_path = settings_dir / "settings.json"
+    has_settings_key = False
+    has_settings_helper = False
+    has_vertex_env = False
+    if settings_path.is_file():
+        try:
+            import json
+
+            data = json.loads(settings_path.read_text(encoding="utf-8"))
+            has_settings_key = bool(data.get("apiKey"))
+            has_settings_helper = bool(data.get("apiKeyHelper"))
+            env_block = data.get("env", {})
+            has_vertex_env = bool(env_block.get("ANTHROPIC_VERTEX_BASE_URL"))
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    rows = [
+        ("ANTHROPIC_API_KEY env var", has_api_key),
+        ("ANTHROPIC_AUTH_TOKEN env var", has_auth_token),
+        ("`ant` CLI installed", has_ant),
+        ("`ant auth login` profile stored", has_ant_profile),
+        ("~/.terno/settings.json apiKey", has_settings_key),
+        ("~/.terno/settings.json apiKeyHelper", has_settings_helper),
+        ("Vertex proxy (env block)", has_vertex_env),
+    ]
+
+    for label, present in rows:
+        marker = "[green]✓[/]" if present else "[dim]✗[/]"
+        console.print(f"  {marker} {label}")
+
+    active = []
+    if has_api_key:
+        active.append("ANTHROPIC_API_KEY")
+    elif has_auth_token:
+        active.append("ANTHROPIC_AUTH_TOKEN")
+    elif has_ant_profile:
+        active.append("ant auth profile")
+    elif has_settings_key:
+        active.append("settings.json apiKey")
+    elif has_settings_helper:
+        active.append("settings.json apiKeyHelper")
+
+    if has_vertex_env:
+        active.append("Vertex proxy (deprecated)")
+
+    console.print()
+    if active:
+        console.print(f"[bold]Active method:[/] {', '.join(active)}")
+    else:
+        console.print(
+            "[bold yellow]No credentials found.[/] "
+            "Run [bold]terno login[/] to authenticate."
+        )
+
+    if has_vertex_env:
+        console.print(
+            "\n[bold yellow]Warning:[/] Vertex proxy config found in settings.json. "
+            "This is deprecated — run [bold]terno login[/] to switch to direct API auth."
+        )
+
     return 0
 
 

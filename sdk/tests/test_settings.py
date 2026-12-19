@@ -281,3 +281,61 @@ def test_load_instructions_empty_file_ignored(
     monkeypatch.setattr(settings_mod, "_USER_SETTINGS_DIR", tmp_path / "none")
     monkeypatch.chdir(tmp_path)
     assert load_instructions() == ""
+
+
+# ----- apiKey (direct key) ------------------------------------------------- #
+
+
+def test_api_key_direct_sets_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    proj_dir = tmp_path / ".terno"
+    proj_dir.mkdir()
+    (proj_dir / "settings.json").write_text(
+        json.dumps({"apiKey": "sk-direct-key-123"}), encoding="utf-8"
+    )
+    monkeypatch.setattr(settings_mod, "_USER_SETTINGS_DIR", tmp_path / "none")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TERNO_LLM_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    load_settings()
+    assert os.environ.get("TERNO_LLM_API_KEY") == "sk-direct-key-123"
+    del os.environ["TERNO_LLM_API_KEY"]
+
+
+def test_api_key_direct_skipped_when_env_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    proj_dir = tmp_path / ".terno"
+    proj_dir.mkdir()
+    (proj_dir / "settings.json").write_text(
+        json.dumps({"apiKey": "sk-should-not-use"}), encoding="utf-8"
+    )
+    monkeypatch.setattr(settings_mod, "_USER_SETTINGS_DIR", tmp_path / "none")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "already-have-one")
+    monkeypatch.delenv("TERNO_LLM_API_KEY", raising=False)
+    load_settings()
+    assert os.environ.get("TERNO_LLM_API_KEY") is None
+
+
+def test_api_key_direct_takes_precedence_over_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """When both apiKey and apiKeyHelper are set, apiKey wins (runs first)."""
+    proj_dir = tmp_path / ".terno"
+    proj_dir.mkdir()
+    (proj_dir / "settings.json").write_text(
+        json.dumps({
+            "apiKey": "sk-direct-wins",
+            "apiKeyHelper": "echo sk-helper-loses",
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings_mod, "_USER_SETTINGS_DIR", tmp_path / "none")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TERNO_LLM_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    load_settings()
+    assert os.environ.get("TERNO_LLM_API_KEY") == "sk-direct-wins"
+    del os.environ["TERNO_LLM_API_KEY"]

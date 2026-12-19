@@ -1272,3 +1272,160 @@ class TestCmdChat:
         monkeypatch.setattr("time.monotonic", MagicMock(return_value=0.0))
         args = argparse.Namespace(quiet=False, no_memory=False, sandbox=None, sandbox_option=[])
         assert _cmd_chat(args) == 0
+
+
+# ------------------------------------------------------------------ #
+# _cmd_login
+# ------------------------------------------------------------------ #
+
+class TestCmdLogin:
+    def test_parser_has_login_subcommand(self):
+        p = _build_parser()
+        args = p.parse_args(["login"])
+        assert args.command == "login"
+
+    def test_parser_login_api_key_flag(self):
+        p = _build_parser()
+        args = p.parse_args(["login", "--api-key"])
+        assert args.api_key is True
+
+    @patch("terno_agent.cli._login_with_api_key", return_value=0)
+    def test_api_key_flag_calls_login_with_api_key(self, mock_login):
+        from terno_agent.cli import _cmd_login
+        args = argparse.Namespace(api_key=True)
+        assert _cmd_login(args) == 0
+        mock_login.assert_called_once()
+
+    @patch("shutil.which", return_value=None)
+    @patch("terno_agent.cli._login_with_api_key", return_value=0)
+    def test_no_ant_falls_back_to_api_key(self, mock_login, mock_which):
+        from terno_agent.cli import _cmd_login
+        args = argparse.Namespace(api_key=False)
+        assert _cmd_login(args) == 0
+        mock_login.assert_called_once()
+
+    @patch("subprocess.run")
+    @patch("shutil.which", return_value="/usr/bin/ant")
+    def test_ant_success(self, mock_which, mock_run):
+        from terno_agent.cli import _cmd_login
+        mock_run.return_value = MagicMock(returncode=0)
+        args = argparse.Namespace(api_key=False)
+        assert _cmd_login(args) == 0
+        mock_run.assert_called_once_with(
+            ["/usr/bin/ant", "auth", "login", "--no-browser"], check=False
+        )
+
+    @patch("terno_agent.cli._login_with_api_key", return_value=0)
+    @patch("subprocess.run")
+    @patch("shutil.which", return_value="/usr/bin/ant")
+    def test_ant_failure_falls_back(self, mock_which, mock_run, mock_login):
+        from terno_agent.cli import _cmd_login
+        mock_run.return_value = MagicMock(returncode=1)
+        args = argparse.Namespace(api_key=False)
+        assert _cmd_login(args) == 0
+        mock_login.assert_called_once()
+
+
+class TestLoginWithApiKey:
+    def test_saves_key_to_settings(self, tmp_path, monkeypatch):
+        from pathlib import Path as _Path
+        from terno_agent.cli import _login_with_api_key
+        from rich.console import Console
+
+        settings_dir = tmp_path / ".terno"
+        settings_dir.mkdir()
+        settings_file = settings_dir / "settings.json"
+        settings_file.write_text(
+            json.dumps({
+                "provider": "anthropic",
+                "apiKeyHelper": "echo old",
+                "env": {"ANTHROPIC_VERTEX_BASE_URL": "old"},
+            }),
+            encoding="utf-8",
+        )
+
+        original_expanduser = _Path.expanduser
+
+        def fake_expanduser(self):
+            if str(self) == "~/.terno":
+                return settings_dir
+            return original_expanduser(self)
+
+        monkeypatch.setattr(_Path, "expanduser", fake_expanduser)
+        monkeypatch.setattr("getpass.getpass", lambda prompt="": "sk-test-key")
+
+        mock_client = MagicMock()
+        mock_anthropic = MagicMock(return_value=mock_client)
+
+        with patch.dict("sys.modules", {}):
+            with patch("builtins.__import__", wraps=__import__):
+                console = Console(file=StringIO())
+                with patch("anthropic.Anthropic", mock_anthropic, create=True):
+                    result = _login_with_api_key(console)
+
+        assert result == 0
+        saved = json.loads(settings_file.read_text(encoding="utf-8"))
+        assert saved["apiKey"] == "sk-test-key"
+        assert "apiKeyHelper" not in saved
+        assert "env" not in saved
+
+    def test_cancelled_on_eof(self, monkeypatch):
+        from terno_agent.cli import _login_with_api_key
+        from rich.console import Console
+
+        monkeypatch.setattr("getpass.getpass", MagicMock(side_effect=EOFError))
+        console = Console(file=StringIO())
+        assert _login_with_api_key(console) == 1
+
+    def test_empty_key_returns_1(self, monkeypatch):
+        from terno_agent.cli import _login_with_api_key
+        from rich.console import Console
+
+        monkeypatch.setattr("getpass.getpass", lambda prompt="": "")
+        console = Console(file=StringIO())
+        assert _login_with_api_key(console) == 1
+
+
+# ------------------------------------------------------------------ #
+# _cmd_auth_status
+# ------------------------------------------------------------------ #
+
+class TestCmdAuthStatus:
+    def test_parser_has_auth_status(self):
+        p = _build_parser()
+        args = p.parse_args(["auth-status"])
+        assert args.command == "auth-status"
+
+    def test_no_credentials(self, monkeypatch, tmp_path):
+        from pathlib import Path as _Path
+        from terno_agent.cli import _cmd_auth_status
+
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+        monkeypatch.setattr("shutil.which", lambda name: None)
+        original_expanduser = _Path.expanduser
+        def fake_expanduser(self):
+            if ".config" in str(self) or ".terno" in str(self):
+                return tmp_path / self.name
+            return original_expanduser(self)
+        monkeypatch.setattr(_Path, "expanduser", fake_expanduser)
+
+        args = argparse.Namespace()
+        assert _cmd_auth_status(args) == 0
+
+    def test_with_api_key(self, monkeypatch, tmp_path):
+        from pathlib import Path as _Path
+        from terno_agent.cli import _cmd_auth_status
+
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+        monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+        monkeypatch.setattr("shutil.which", lambda name: None)
+        original_expanduser = _Path.expanduser
+        def fake_expanduser(self):
+            if ".config" in str(self) or ".terno" in str(self):
+                return tmp_path / self.name
+            return original_expanduser(self)
+        monkeypatch.setattr(_Path, "expanduser", fake_expanduser)
+
+        args = argparse.Namespace()
+        assert _cmd_auth_status(args) == 0

@@ -85,7 +85,15 @@ def load_settings() -> dict[str, Any]:
         if isinstance(key, str) and isinstance(value, str):
             os.environ.setdefault(key, value)
 
-    # 2. Run apiKeyHelper if present and no key is already set.
+    # 2a. Use direct apiKey if present and no key is already set.
+    direct_key = merged.get("apiKey")
+    if direct_key and isinstance(direct_key, str):
+        if not os.environ.get("TERNO_LLM_API_KEY") and not os.environ.get(
+            "ANTHROPIC_API_KEY"
+        ) and not os.environ.get("OPENAI_API_KEY"):
+            os.environ.setdefault("TERNO_LLM_API_KEY", direct_key)
+
+    # 2b. Run apiKeyHelper if present and no key is already set.
     helper = merged.get("apiKeyHelper")
     if helper and isinstance(helper, str):
         if not os.environ.get("TERNO_LLM_API_KEY") and not os.environ.get(
