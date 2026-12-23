@@ -13,6 +13,8 @@ import struct
 import subprocess
 import threading
 import time
+import sys
+import pytest
 from pathlib import Path
 
 import pytest
@@ -427,7 +429,7 @@ def test_blocked_schemes_and_domains_never_load(tmp_path: Path, site):
         b.close_browser()
 
 
-@needs_chromium
+@pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX process tools")
 def test_close_stops_the_thread_and_browser_processes(tmp_path: Path, site):
     before = _child_pids()
     a = _agent(tmp_path)

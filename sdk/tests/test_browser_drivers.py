@@ -126,10 +126,14 @@ def _start_server(port: int) -> subprocess.Popen:
 def _stop(proc: subprocess.Popen) -> None:
     """Kill the server with its Node child (it runs in its own process group)."""
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, OSError):
         pass
-    proc.wait()
+    proc.wait(timeout=10)
 
 
 @pytest.fixture
