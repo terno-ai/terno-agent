@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import difflib
 import json
+import os
 import signal
 import sys
 import threading
@@ -155,8 +156,12 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         "Hit Ctrl-C once to stop a running turn; twice in 2s to quit.\n"
     )
     last_ctrlc = 0.0
+    extractor = getattr(agent, "memory_extractor", None)
+    memory_notice = getattr(extractor, "on_complete", None)
     try:
         while True:
+            if isinstance(memory_notice, _MemoryNotifier):
+                memory_notice.show()
             try:
                 line = input("you> ").strip()
             except EOFError:
@@ -264,8 +269,14 @@ def _run_turn_with_cancel(
     return (holder["result"], holder["exc"])
 
 
+CLI_MEMORY_EXTRACT_EVERY = 5
+
+
 def _build_agent(args: argparse.Namespace, *, on_event=None) -> TernoAgent:
     """Build a TernoAgent from env, honoring CLI flags like ``--no-memory``."""
+    # A chat runs many short turns: extract memories every 5 and at exit, not
+    # after each turn (the SDK default). An explicit env value wins.
+    os.environ.setdefault("TERNO_MEMORY_EXTRACT_EVERY", str(CLI_MEMORY_EXTRACT_EVERY))
     config = Config.from_env()
     overridden = False
 
@@ -307,15 +318,27 @@ def _build_agent(args: argparse.Namespace, *, on_event=None) -> TernoAgent:
     )
 
 
-def _make_memory_notifier(console: Console):
-    """Print a single ``memory updated`` line when the extractor finishes."""
+class _MemoryNotifier:
+    """Note a ``memory updated`` line when the extractor finishes. It runs in
+    the background, so the REPL prints the line before its next prompt rather
+    than over the one being typed."""
 
-    def notify(result: ExtractionResult) -> None:
-        if not result.changed:
-            return
-        console.print("[dim]memory updated[/]")
+    def __init__(self, console: Console) -> None:
+        self.console = console
+        self.pending = False
 
-    return notify
+    def __call__(self, result: ExtractionResult) -> None:
+        if result.changed:
+            self.pending = True
+
+    def show(self) -> None:
+        if self.pending:
+            self.pending = False
+            self.console.print("[dim]memory updated[/]")
+
+
+def _make_memory_notifier(console: Console) -> _MemoryNotifier:
+    return _MemoryNotifier(console)
 
 
 def _parse_cli_kv(entries: list[str]) -> dict[str, str]:
@@ -340,6 +363,12 @@ def _shutdown_mcp(agent: TernoAgent) -> None:
     function name so the two existing call sites don't need to be
     touched.
     """
+    flush_memory = getattr(agent, "flush_memory", None)
+    if callable(flush_memory):
+        flush_memory()
+    close_browser = getattr(agent, "close_browser", None)
+    if callable(close_browser):
+        close_browser()
     sandbox = getattr(agent, "sandbox", None)
     if sandbox is not None:
         closer = getattr(sandbox, "close", None)
@@ -500,7 +529,15 @@ class AgentRenderer:
 # --------------------------------------------------------------------------- #
 
 
+def _redact_args(name: str, args: dict) -> dict:
+    """Never show text typed into the browser: it may be a password."""
+    if name == "browser_type" and "text" in args:
+        return {**args, "text": f"<{len(str(args['text']))} characters hidden>"}
+    return args
+
+
 def _format_call_body(name: str, args: dict) -> object:
+    args = _redact_args(name, args)
     if name == "bash" and isinstance(args.get("command"), str):
         return Syntax(args["command"], "bash", theme="ansi_dark", word_wrap=True)
     if name == "write_file" and isinstance(args.get("content"), str):
@@ -813,14 +850,20 @@ class CliPermissionPrompter:
 
     def __call__(self, request: PermissionRequest) -> PermissionDecision:
         if not sys.stdin.isatty():
-            # Non-interactive — default to allow (CLI was piped).
+            # Non-interactive (CLI was piped): allow, except actions a safety
+            # check flagged (``reason``), which need a person to approve.
+            if request.reason:
+                return PermissionDecision.deny(
+                    f"Needs approval ({request.reason}), but no one can be asked "
+                    "in a non-interactive session."
+                )
             return PermissionDecision.allow_once()
         # Close any streaming text panel so the prompt isn't tangled with output.
         if self.renderer is not None:
             self.renderer.finalize()
 
         self._render_request(request)
-        choice = self._read_choice()
+        choice = self._read_choice("13" if request.reason else "123")
         if choice == "1":
             return PermissionDecision.allow_once()
         if choice == "2":
@@ -836,14 +879,19 @@ class CliPermissionPrompter:
 
     def _render_request(self, request: PermissionRequest) -> None:
         name = request.tool_name
+        arguments = _redact_args(name, request.arguments)
         try:
-            preview = json.dumps(request.arguments, indent=2, default=str)
+            preview = json.dumps(arguments, indent=2, default=str)
         except Exception:
-            preview = str(request.arguments)
+            preview = str(arguments)
         body = Text()
         body.append("Tool: ", style="dim")
         body.append(name, style="bold")
         body.append("\n\n")
+        if request.reason:
+            body.append("Why: ", style="dim")
+            body.append(request.reason, style="bold yellow")
+            body.append("\n\n")
         body.append("Arguments:\n", style="dim")
         body.append(_truncate(preview, 1200))
         self.console.print(
@@ -858,27 +906,29 @@ class CliPermissionPrompter:
         self.console.print(
             Text("  [1] ", style="cyan").append("Allow once", style="bold")
         )
-        self.console.print(
-            Text("  [2] ", style="cyan").append(
-                f"Allow {name!r} for the rest of this session", style="bold"
+        if not request.reason:
+            # A safety check (reason set) asks every time, so no "always" option.
+            self.console.print(
+                Text("  [2] ", style="cyan").append(
+                    f"Allow {name!r} for the rest of this session", style="bold"
+                )
             )
-        )
         self.console.print(
             Text("  [3] ", style="cyan").append(
                 "Deny and tell the agent what to do instead", style="bold"
             )
         )
 
-    def _read_choice(self) -> str:
+    def _read_choice(self, options: str = "123") -> str:
         while True:
             try:
                 raw = input("permission> ").strip()
             except EOFError:
                 # No more input — default to deny so we don't run unattended tools.
                 return "3"
-            if raw in {"1", "2", "3"}:
+            if len(raw) == 1 and raw in options:
                 return raw
-            self.console.print("[dim](enter 1, 2, or 3)[/]")
+            self.console.print(f"[dim](enter {' or '.join(options)})[/]")
 
     def _read_reason(self) -> str:
         try:

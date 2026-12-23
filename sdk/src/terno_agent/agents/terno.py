@@ -10,6 +10,7 @@ working directory, but get a caller-supplied system prompt.
 from __future__ import annotations
 
 import atexit
+import importlib.util
 import sys
 from pathlib import Path
 
@@ -19,9 +20,9 @@ from terno_agent.background import (
     BackgroundTasks,
     SandboxBackgroundRunner,
 )
-from terno_agent.config import Config
+from terno_agent.config import BrowserConfig, Config
 from terno_agent.core.cancel import CancelToken
-from terno_agent.core.compaction import CompactionHook
+from terno_agent.core.compaction import CompactionHook, ToolImagePruner
 from terno_agent.core.events import TaskListUpdate
 from terno_agent.core.exceptions import ConfigError, SandboxError
 from terno_agent.core.hooks import (
@@ -37,7 +38,7 @@ from terno_agent.core.permissions import (
     PermissionPolicy,
 )
 from terno_agent.core.tool_output import ToolOutputLimiter, make_output_saver
-from terno_agent.llm.base import LLMClient
+from terno_agent.llm.base import LLMClient, sees_images
 from terno_agent.llm.factory import create_llm_client
 from terno_agent.mcp.manager import McpManager
 from terno_agent.mcp.sandbox_session import (
@@ -57,6 +58,15 @@ from terno_agent.sandbox.local import LocalSandbox
 from terno_agent.skills import ActivateSkillTool, Skill, SkillCatalog, discover_skills
 from terno_agent.tools.ask_user import AskCallback, AskUserTool
 from terno_agent.tools.background import background_tools
+from terno_agent.tools.browser import (
+    BrowserSession,
+    LocalBrowserSession,
+    browser_skill,
+    browser_tools,
+)
+from terno_agent.tools.browser.history import BrowserSnapshotPruner
+from terno_agent.tools.browser.safety import BrowserSafetyHook
+from terno_agent.tools.browser.tools import BrowserScreenshotTool
 from terno_agent.tools.code_exec import RunPythonTool
 from terno_agent.tools.files import EditFileTool, ReadFileTool, WriteFileTool
 from terno_agent.tools.memory import MemoryContextProvider
@@ -130,6 +140,7 @@ class TernoAgent(BaseAgent):
         parallel_tool_calls: bool = True,
         max_parallel_tools: int = 4,
         tool_thread_cleanup=None,
+        browser_config: BrowserConfig | None = None,
     ) -> None:
         self.workdir = (workdir or Path.cwd()).resolve()
         if max_parallel_tools <= 0:
@@ -247,8 +258,33 @@ class TernoAgent(BaseAgent):
                     **raw_output,
                 )
             )
+        # The browser is a skill: the model sees one catalog line, and its tools
+        # stay deferred until the skill (or tool_search) loads them. Chromium
+        # starts on the first browser call.
+        self.browser_session: BrowserSession | None = None
+        skill_tools: list = []
+        if _browser_available(browser_config):
+            self.browser_session = LocalBrowserSession(
+                browser_config, workdir=self.workdir, cancel_token=token
+            )
+            skill_tools = browser_tools(self.browser_session)
+            for tool in skill_tools:
+                if isinstance(tool, BrowserScreenshotTool):
+                    tool.model_sees_images = sees_images(llm)
+            if self.permissions is not None:
+                # BrowserSafetyHook asks (with the reason) for the risky calls;
+                # the generic prompt would ask a second time, or for every read.
+                # Allow-list rules still apply to them.
+                self.permissions.self_approving_tools.update(t.name for t in skill_tools)
+            skill = browser_skill()
+            self.skill_catalog = SkillCatalog(
+                {**self.skill_catalog.skills, skill.name: skill},
+                list(self.skill_catalog.diagnostics),
+            )
+        activate_skill: ActivateSkillTool | None = None
         if self.skill_catalog.skills:
-            tools.append(ActivateSkillTool(self.skill_catalog))
+            activate_skill = ActivateSkillTool(self.skill_catalog)
+            tools.append(activate_skill)
         # MCP tools are either sent in full (default) or deferred behind
         # ``tool_search`` when their schemas are large enough to be worth it:
         # the model then sees only their names until it loads them.
@@ -287,10 +323,25 @@ class TernoAgent(BaseAgent):
                 HookEvent.CHAT_END,
                 _wrap_memory_extractor(memory_extractor),
             )
+        # Before compaction, so it measures the history without stale images.
+        hooks.register(HookEvent.PRE_LLM, ToolImagePruner())
+        if self.browser_session is not None:
+            hooks.register(HookEvent.PRE_LLM, BrowserSnapshotPruner())
+            limits = getattr(self.browser_session, "limits", None)
+            if limits is not None:
+                hooks.register(HookEvent.CHAT_END, lambda _ctx: limits.new_turn())
         if compaction_hook is not None:
             hooks.register(HookEvent.PRE_LLM, compaction_hook)
         if self.permission_hook is not None:
             hooks.register(HookEvent.PRE_TOOL_USE, self.permission_hook)
+        if self.browser_session is not None:
+            # Last: a later hook's allow() would undo its deny.
+            prompter = on_permission_request or (
+                self.permissions.on_request if self.permissions is not None else None
+            )
+            hooks.register(
+                HookEvent.PRE_TOOL_USE, BrowserSafetyHook(self.browser_session, prompter)
+            )
 
         # Only the default prompt carries ``{session_dir}``/``{file_suffix}``
         # placeholders, so format it here; a caller-supplied ``system_prompt``
@@ -314,10 +365,12 @@ class TernoAgent(BaseAgent):
             hook_manager=hooks,
             cancel_token=token,
             tool_output_limiter=tool_output_limiter,
-            deferred_tools=deferred,
+            deferred_tools=[*deferred, *skill_tools],
         )
         if tool_search is not None:
             tool_search.agent = self
+        if activate_skill is not None:
+            activate_skill.agent = self
         if background is not None:
             self.notice_sources.append(background.take_notices)
 
@@ -357,6 +410,29 @@ class TernoAgent(BaseAgent):
         """Clear the cancel signal so the next ``run`` starts fresh."""
         self.cancel_token.clear()
 
+    # ----- Browser lifecycle --------------------------------------------- #
+
+    def clear_history(self) -> None:
+        """Reset the conversation, and give the next browser call a fresh
+        browser (no tabs, cookies or refs from the old conversation)."""
+        flush = getattr(self.memory_extractor, "flush", None)
+        if flush is not None:
+            flush(wait=False)  # the old turns, in the background
+        super().clear_history()
+        if self.browser_session is not None:
+            self.browser_session.reset()
+
+    def flush_memory(self) -> None:
+        """Session end: extract memories from turns the extractor hasn't seen yet."""
+        flush = getattr(self.memory_extractor, "flush", None)
+        if flush is not None:
+            flush()
+
+    def close_browser(self) -> None:
+        """Shut Chromium down, if it was started. Safe to call more than once."""
+        if self.browser_session is not None:
+            self.browser_session.close()
+
     # ----- run with memory recall --------------------------------------- #
 
     def run(
@@ -384,7 +460,7 @@ class TernoAgent(BaseAgent):
                 extra_context = (
                     block if not extra_context else f"{block}\n\n---\n{extra_context}"
                 )
-        elif self.memory_context is None:
+        elif not self.quiet:
             print("[memory] no memory_context on this agent — nothing injected")
         if self.background is not None:
             try:
@@ -608,6 +684,7 @@ class TernoAgent(BaseAgent):
             parallel_tool_calls=config.parallel_tool_calls,
             max_parallel_tools=config.max_parallel_tools,
             tool_thread_cleanup=tool_thread_cleanup,
+            browser_config=config.browser,
             tool_output_limiter=_build_tool_output_limiter(
                 config, workdir=resolved_workdir, sandbox=sandbox
             ),
@@ -714,6 +791,7 @@ def _build_memory(
         store=store,
         workdir=workdir,
         on_complete=on_memory_event,
+        every=config.memory_extract_every,
     )
     return (store, retriever, extractor)
 
@@ -811,13 +889,24 @@ def _resolve_permissions(
     return PermissionPolicy()
 
 
+def _browser_available(config: BrowserConfig | None) -> bool:
+    """On, and a driver can run: both drivers need the Playwright client (the
+    ``browser`` extra); with ``ws_endpoint`` set, the browser itself runs in
+    the browser service, otherwise Chromium is launched on this machine."""
+    if config is None or not config.enabled:
+        return False
+    return importlib.util.find_spec("playwright") is not None
+
+
 def _wrap_memory_extractor(extractor: MemoryExtractor):
     """Adapt the trace-based MemoryExtractor.extract() to the hook signature."""
 
     def hook(ctx: HookContext) -> None:
         if ctx.run is not None and ctx.run.cancelled:
             return
-        extractor.extract(ctx.history)
+        # Custom extractors with only ``extract`` still run after every turn.
+        on_turn = getattr(extractor, "on_turn", None)
+        (on_turn or extractor.extract)(ctx.history)
 
     return hook
 

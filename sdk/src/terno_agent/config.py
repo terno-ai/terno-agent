@@ -11,6 +11,7 @@ Precedence (highest first):
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
@@ -53,6 +54,116 @@ DEFAULT_MODELS = {
     "openai": "gpt-4o",
     "terno": "gpt-5.5",
 }
+
+_FALSE_VALUES = {"false", "0", "no", "off"}
+
+
+def _non_negative_int(name: str, default: int = 0) -> int:
+    raw = os.getenv(name, str(default)).strip() or str(default)
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ConfigError(f"{name} must be a whole number, got {raw!r}.") from None
+    if value < 0:
+        raise ConfigError(f"{name} must not be negative, got {raw!r}.")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserConfig:
+    """Settings for the browser tools (``TERNO_BROWSER_*``).
+
+    ``enabled`` is the global kill switch (``TERNO_BROWSER_ENABLED``, on by
+    default). On, the agent offers a ``browser`` skill; nothing starts until
+    the model uses it.
+    """
+
+    enabled: bool = True
+    headless: bool = True
+    viewport_width: int = 1280
+    viewport_height: int = 800
+    navigation_timeout_s: float = 30.0
+    # Relative paths resolve against the agent's workdir.
+    downloads_dir: str = "downloads"
+    # Empty = a fresh profile each session (no saved sign-ins).
+    user_data_dir: str = ""
+    # Where browser_screenshot saves images, on the host. Empty = .terno/screenshots
+    # under the workdir; relative paths resolve against the workdir.
+    screenshots_dir: str = ""
+    # Caps per turn (the browser's counters reset when a turn ends); 0 = no cap.
+    # Pages counts each page the browser lands on. A capped command fails with a
+    # clear error. The defaults match terno-ai's.
+    max_pages: int = 30
+    max_session_s: float = 600
+    # Called with the URL of each page the browser lands on (e.g. a host's audit
+    # log), on the thread that ran the command. Exceptions are logged and ignored.
+    on_page: Callable[[str], None] | None = field(default=None, compare=False, repr=False)
+    # Called once before the browser first launches in a session; a ToolError
+    # it raises stops the launch (a host's rate limit or browser slot).
+    on_start: Callable[[], None] | None = field(default=None, compare=False, repr=False)
+    # Called once the browser it started has closed (turn end, idle, lost).
+    on_stop: Callable[[], None] | None = field(default=None, compare=False, repr=False)
+    # Close the browser after this many seconds without a browser call; the
+    # next call starts a new one. 0 = keep it until the session closes.
+    idle_timeout_s: float = 0
+    # A shared Playwright server (``playwright run-server``) to connect to
+    # instead of launching Chromium here, e.g. ws://browser:3000/. Same
+    # Playwright version on both sides.
+    ws_endpoint: str = ""
+    # HTTP proxy the browser service sends all page traffic through.
+    proxy: str = ""
+    # Loopback and private networks are blocked unless this is set.
+    allow_localhost: bool = False
+    # Domains match themselves and their subdomains; empty allow list = any.
+    allowed_domains: tuple[str, ...] = ()
+    blocked_domains: tuple[str, ...] = ()
+    # Empty = Playwright's bundled Chromium. "chrome" / "msedge" use the
+    # installed browser (fresh profile unless user_data_dir is set); host only.
+    channel: str = ""
+
+    @classmethod
+    def from_env(cls) -> BrowserConfig:
+        width, height = _parse_viewport(os.getenv("TERNO_BROWSER_VIEWPORT", "1280x800"))
+        timeout = float(os.getenv("TERNO_BROWSER_NAV_TIMEOUT_S", "30"))
+        if timeout <= 0:
+            raise ConfigError("TERNO_BROWSER_NAV_TIMEOUT_S must be positive.")
+        return cls(
+            enabled=os.getenv("TERNO_BROWSER_ENABLED", "true").lower() not in _FALSE_VALUES,
+            headless=os.getenv("TERNO_BROWSER_HEADLESS", "true").lower() not in _FALSE_VALUES,
+            viewport_width=width,
+            viewport_height=height,
+            navigation_timeout_s=timeout,
+            downloads_dir=os.getenv("TERNO_BROWSER_DOWNLOADS_DIR", "downloads").strip()
+            or "downloads",
+            user_data_dir=os.getenv("TERNO_BROWSER_USER_DATA_DIR", "").strip(),
+            screenshots_dir=os.getenv("TERNO_BROWSER_SCREENSHOTS_DIR", "").strip(),
+            max_pages=_non_negative_int("TERNO_BROWSER_MAX_PAGES", 30),
+            max_session_s=float(_non_negative_int("TERNO_BROWSER_MAX_SESSION_S", 600)),
+            allow_localhost=os.getenv("TERNO_BROWSER_ALLOW_LOCALHOST", "false").lower()
+            not in _FALSE_VALUES,
+            allowed_domains=_parse_domains(os.getenv("TERNO_BROWSER_ALLOWED_DOMAINS", "")),
+            blocked_domains=_parse_domains(os.getenv("TERNO_BROWSER_BLOCKED_DOMAINS", "")),
+            channel=os.getenv("TERNO_BROWSER_CHANNEL", "").strip().lower(),
+            idle_timeout_s=float(_non_negative_int("TERNO_BROWSER_IDLE_TIMEOUT_S")),
+            ws_endpoint=os.getenv("TERNO_BROWSER_WS_ENDPOINT", "").strip(),
+            proxy=os.getenv("TERNO_BROWSER_PROXY", "").strip(),
+        )
+
+
+def _parse_domains(raw: str) -> tuple[str, ...]:
+    return tuple(d.strip().lower().lstrip(".") for d in raw.split(",") if d.strip())
+
+
+def _parse_viewport(raw: str) -> tuple[int, int]:
+    try:
+        width, height = (int(part) for part in raw.lower().split("x"))
+    except ValueError:
+        raise ConfigError(
+            f"TERNO_BROWSER_VIEWPORT must look like 1280x800, got {raw!r}."
+        ) from None
+    if width <= 0 or height <= 0:
+        raise ConfigError(f"TERNO_BROWSER_VIEWPORT must be positive, got {raw!r}.")
+    return width, height
 
 
 @dataclass(slots=True)
@@ -137,6 +248,9 @@ class Config:
     # ----- memory ---------------------------------------------------------- #
     memory_enabled: bool = True
     memory_top_k: int = 5
+    # Memory extraction runs every N turns and at session end (1 = every turn,
+    # 0 = only at session end). Each run is an extra LLM call. The CLI uses 5.
+    memory_extract_every: int = 1
     embedding_provider: str = "openai"
     embedding_model: str = "text-embedding-3-small"
     embedding_api_key: str | None = None
@@ -196,6 +310,8 @@ class Config:
     max_attachment_bytes: int = 512 * 1024 * 1024
     max_attachments_per_turn: int = 8
     attachment_image_mode: str = "auto"
+    # ----- browser ---------------------------------------------------------- #
+    browser: BrowserConfig = field(default_factory=BrowserConfig)
     extra: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -292,6 +408,7 @@ class Config:
             not in {"false", "0", "no", "off", ""},
             session_id=os.getenv("TERNO_SESSION_ID", "").strip(),
             memory_top_k=int(os.getenv("TERNO_MEMORY_TOP_K", "5")),
+            memory_extract_every=_non_negative_int("TERNO_MEMORY_EXTRACT_EVERY", 1),
             embedding_provider=os.getenv("TERNO_EMBEDDING_PROVIDER", "openai").lower(),
             embedding_model=os.getenv("TERNO_EMBEDDING_MODEL", "text-embedding-3-small"),
             embedding_api_key=embedding_api_key,
@@ -313,6 +430,7 @@ class Config:
             not in {"false", "0", "no", "off"},
             tool_output_max_chars=int(os.getenv("TERNO_TOOL_OUTPUT_MAX_CHARS", "5000")),
             tool_output_dir=os.getenv("TERNO_TOOL_OUTPUT_DIR", "").strip(),
+            browser=BrowserConfig.from_env(),
             attachments_enabled=attachments_enabled_raw not in {"false", "0", "no", "off"},
             attachments_dir=os.getenv("TERNO_ATTACHMENTS_DIR", ".terno/attachments"),
             max_attachment_bytes=int(

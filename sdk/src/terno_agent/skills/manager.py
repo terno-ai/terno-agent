@@ -103,7 +103,7 @@ def discover_skills(
         if not root.is_dir():
             continue
         for skill_file in _iter_skill_files(root):
-            parsed = _parse_skill_file(skill_file)
+            parsed = parse_skill_file(skill_file)
             if isinstance(parsed, SkillDiagnostic):
                 diagnostics.append(parsed)
                 continue
@@ -176,7 +176,8 @@ def _iter_skill_files(root: Path) -> list[Path]:
     return skill_files
 
 
-def _parse_skill_file(path: Path) -> Skill | SkillDiagnostic:
+def parse_skill_file(path: Path) -> Skill | SkillDiagnostic:
+    """Parse one SKILL.md (frontmatter ``name``/``description`` plus body)."""
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:

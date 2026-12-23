@@ -96,10 +96,35 @@ def _serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:
                 ]
             out.append(payload)
         elif isinstance(m, ToolResultMessage):
-            for r in m.results:
-                out.append({"role": "tool", "tool_call_id": r.call_id, "content": r.content})
+            out.extend(_serialize_tool_results(m))
         else:  # pragma: no cover - defensive
             raise LLMError(f"Cannot serialize message of type {type(m).__name__}")
+    return out
+
+
+_IMAGE_NOTE = "[image attached in the next message]"
+
+
+def _serialize_tool_results(message: ToolResultMessage) -> list[dict[str, Any]]:
+    """Tool messages, then one user message carrying any images.
+
+    Chat Completions ``tool`` messages are text only, and they must directly
+    follow their assistant message, so images go in a user message after the
+    last of them.
+    """
+    out: list[dict[str, Any]] = []
+    image_parts: list[Any] = []
+    for r in message.results:
+        content = r.content
+        if r.images:
+            content = f"{content}\n{_IMAGE_NOTE}" if content else _IMAGE_NOTE
+            image_parts.append(
+                TextPart(f"Image(s) returned by tool call {r.call_id}:")
+            )
+            image_parts.extend(r.images)
+        out.append({"role": "tool", "tool_call_id": r.call_id, "content": content})
+    if image_parts:
+        out.append({"role": "user", "content": _serialize_user_content(image_parts)})
     return out
 
 

@@ -1,6 +1,6 @@
 [project]
 name = "terno-agent"
-version = "0.3.25"
+version = "0.3.26"
 description = "Multi-agent CLI that answers questions about your database and runs code in a sandbox."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -61,6 +61,9 @@ dev = [
     "ruff>=0.5",
     "mypy>=1.10",
     "twine>=5.0",
+]
+browser = [
+    "playwright>=1.48",
 ]
 
 [project.scripts]

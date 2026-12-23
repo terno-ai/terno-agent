@@ -17,6 +17,10 @@ class ActivateSkillTool:
     def __init__(self, catalog: SkillCatalog, *, max_resources: int = 50) -> None:
         self.catalog = catalog
         self.max_resources = max_resources
+        # Set by the agent after construction (as for ``tool_search``), so a
+        # skill whose frontmatter has ``tools: server:<name>`` loads those
+        # deferred tools when activated.
+        self.agent: Any = None
 
     @property
     def schema(self) -> ToolSchema:
@@ -49,7 +53,22 @@ class ActivateSkillTool:
 
         logger.info("activate_skill tool called: name=%r", name)
 
-        return _format_skill_content(skill, max_resources=self.max_resources)
+        content = _format_skill_content(skill, max_resources=self.max_resources)
+        loaded = self._load_skill_tools(skill)
+        if loaded:
+            content += f"\nTools now available: {', '.join(loaded)}"
+        return content
+
+    def _load_skill_tools(self, skill: Skill) -> list[str]:
+        spec = str(skill.metadata.get("tools") or "").strip()
+        if self.agent is None or not spec.startswith("server:"):
+            return []
+        server = spec[len("server:"):].strip()
+        names = [
+            name for name, tool in self.agent.deferred_tools.items()
+            if getattr(tool, "server", None) == server
+        ]
+        return [tool.schema.name for tool in self.agent.load_tools(names)]
 
 
 def _format_skill_content(skill: Skill, *, max_resources: int) -> str:

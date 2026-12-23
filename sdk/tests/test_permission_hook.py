@@ -426,3 +426,18 @@ def _fast_extractor(monkeypatch: pytest.MonkeyPatch) -> None:
     # Tests construct TernoAgent directly (no from_config), so the extractor is
     # never wired in. Nothing to disable here — fixture is a placeholder for
     # future expansion. Kept so additional teardown can be added in one spot.
+
+
+def test_cli_prompter_offers_no_session_allow_for_ask_every_time_checks(monkeypatch) -> None:
+    from terno_agent.cli import CliPermissionPrompter
+    from terno_agent.core.permissions import PermissionRequest
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    inputs = iter(["2", "1"])  # "2" isn't offered, so it asks again
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+    console = _silent_console()
+    request = PermissionRequest("browser_eval", {"js": "1"}, reason="runs JavaScript")
+    decision = CliPermissionPrompter(console)(request)
+    assert decision.kind == "allow_once"
+    shown = console.file.getvalue()
+    assert "rest of this session" not in shown and "enter 1 or 3" in shown

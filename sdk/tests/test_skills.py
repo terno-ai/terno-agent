@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from terno_agent.agents.terno import TernoAgent
-from terno_agent.config import Config
+from terno_agent.config import BrowserConfig, Config
 from terno_agent.core.messages import AssistantMessage
 from terno_agent.llm.base import LLMResponse
 from terno_agent.sdk import Agent
@@ -129,6 +129,7 @@ def test_config_can_scope_skills_to_host_owned_paths_only(tmp_path):
     config = Config(
         llm_provider="terno",
         llm_model="dummy",
+        browser=BrowserConfig(enabled=False),  # its skill is not under test
         llm_api_key="test-key",
         provisioner_url="https://example.invalid",
         sandbox="none",
@@ -156,6 +157,7 @@ def test_from_config_accepts_extra_skills(tmp_path):
     config = Config(
         llm_provider="terno",
         llm_model="dummy",
+        browser=BrowserConfig(enabled=False),  # its skill is not under test
         llm_api_key="test-key",
         provisioner_url="https://example.invalid",
         sandbox="none",

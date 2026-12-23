@@ -33,7 +33,7 @@ from terno_agent.core.messages import (
     UserContent,
     UserMessage,
 )
-from terno_agent.core.tool import Tool, ToolSchema
+from terno_agent.core.tool import Tool, ToolOutput, ToolSchema
 
 __all__ = [
     "AgentCancelled",
@@ -63,6 +63,7 @@ __all__ = [
     "ToolResult",
     "ToolResultEvent",
     "ToolResultMessage",
+    "ToolOutput",
     "ToolSchema",
     "TurnEnd",
     "UserContent",

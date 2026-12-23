@@ -63,6 +63,8 @@ class PermissionRequest:
 
     tool_name: str
     arguments: dict
+    # Why a hook is asking, when it isn't simply "this tool isn't allowed".
+    reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +153,10 @@ class PermissionPolicy:
     always_allow_tools: set[str] = field(
         default_factory=lambda: set(DEFAULT_ALWAYS_ALLOW_TOOLS)
     )
+    # Tools that run their own approval check (the browser's risk prompt).
+    # ASK mode lets them through without the generic prompt; ALLOW_LIST still
+    # needs a rule for them, and ALLOW_ALL is unchanged.
+    self_approving_tools: set[str] = field(default_factory=set)
     _rules: list[AllowRule] = field(default_factory=list)
 
     @classmethod
@@ -221,6 +227,8 @@ class PermissionPolicy:
                 f"Tool {request.tool_name!r} is not on the allow list."
             )
         # ASK mode and unmatched.
+        if request.tool_name in self.self_approving_tools:
+            return PermissionDecision.allow_once()
         if self.on_request is None:
             return PermissionDecision.deny(
                 f"Tool {request.tool_name!r} needs permission but no prompter is configured."

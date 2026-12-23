@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -66,6 +66,31 @@ class MemoryExtractor:
     on_complete: ExtractionCallback | None = None
     max_iterations: int = 8
     wait: bool = False  # if True, run synchronously (used in tests)
+    # Extract every N finished turns, and once more at session end (flush());
+    # 1 = every turn, 0 = only at session end.
+    every: int = 1
+    _turns_since: int = field(default=0, init=False, repr=False)
+    _pending: list | None = field(default=None, init=False, repr=False)
+
+    def on_turn(self, trace: Trace) -> None:
+        """Count a finished turn; extract once ``every`` turns have passed."""
+        self._pending = list(trace)
+        self._turns_since += 1
+        if self.every and self._turns_since >= self.every:
+            self._extract_pending(wait=self.wait)
+
+    def flush(self, *, wait: bool = True) -> None:
+        """Extract the turns since the last extraction (session end, /clear).
+        Waits by default, so it finishes before the process exits."""
+        if self._pending is not None:
+            self._extract_pending(wait=wait or self.wait)
+
+    def _extract_pending(self, *, wait: bool) -> None:
+        trace, self._pending, self._turns_since = self._pending, None, 0
+        if wait:
+            self._run_safely(trace)
+        else:
+            self.extract(trace)
 
     def extract(self, trace: Trace) -> None:
         """Run extraction. Fire-and-forget by default."""
@@ -114,6 +139,8 @@ class MemoryExtractor:
         # extractor must not run bash, edit files, etc.
         subagent.tools = {t.schema.name: t for t in extractor_tools(self.store)}
         subagent.max_iterations = self.max_iterations
+        # It runs in the background: its log lines would print over the prompt.
+        subagent.quiet = True
         subagent.run(EXTRACTOR_USER_PROMPT_TEMPLATE.format(transcript=transcript))
         return result
 

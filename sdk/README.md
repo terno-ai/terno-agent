@@ -121,7 +121,52 @@ You can install with either `uv` or plain `pip`. Both produce the same
 | `postgres`  | `psycopg[binary]`                 |
 | `mysql`     | `pymysql`                         |
 | `all`       | all of the above                  |
+| `browser`   | `playwright` for browser tools (not in `all`) |
 | `dev`       | pytest, ruff, mypy                |
+
+The `browser` extra also needs Playwright's Chromium, a one-time download
+(about 600 MB in `~/Library/Caches/ms-playwright` on macOS):
+
+```bash
+uv sync --extra browser
+uv run playwright install chromium
+```
+
+The browser is a skill: the agent sees one `browser` line in its skill catalog
+and loads the browser tools only when a task needs a live website; Chromium
+starts on the first browser call. The skill is offered only when the Playwright
+client is installed (the `browser` extra).
+
+Browser settings (all optional): `TERNO_BROWSER_ENABLED` (default `true`; the
+global kill switch),
+`TERNO_BROWSER_HEADLESS` (`true`), `TERNO_BROWSER_VIEWPORT` (`1280x800`),
+`TERNO_BROWSER_NAV_TIMEOUT_S` (`30`), `TERNO_BROWSER_DOWNLOADS_DIR`
+(`downloads`, relative to the workdir), `TERNO_BROWSER_SCREENSHOTS_DIR`
+(unset: `.terno/screenshots` under the workdir; where screenshots are saved on
+the host) and `TERNO_BROWSER_USER_DATA_DIR` (unset: a fresh profile each
+session, so no saved sign-ins).
+`TERNO_BROWSER_MAX_PAGES` (`30`) and `TERNO_BROWSER_MAX_SESSION_S` (`600`) cap
+each turn (`0` = no cap). `TERNO_LLM_IMAGES` (`true`/`false`; unset: every model
+but known text-only ones) says whether screenshots reach the model.
+`TERNO_BROWSER_CHANNEL` (unset: Playwright's bundled Chromium) can be set to
+`chrome` or `msedge` to drive that installed browser instead, still with a
+fresh profile unless a user data dir is set. It applies on the host only (the
+Docker sandbox always uses the image's Chromium). Use it for headed runs on
+macOS 27: Playwright's Chromium 160 closes the tab on cross-site navigation
+when headed (headless is unaffected).
+
+Browser safety: only `http`/`https` pages load; cloud metadata and
+link-local addresses are always blocked; localhost and private networks are
+blocked unless `TERNO_BROWSER_ALLOW_LOCALHOST=true`. Optional comma-separated
+`TERNO_BROWSER_ALLOWED_DOMAINS` / `TERNO_BROWSER_BLOCKED_DOMAINS` match a
+domain and its subdomains. Page content reaches the model inside
+`<untrusted_page_content>` tags. Running JavaScript, typing into password
+fields, and clicks or submits on purchase / payment / delete / send /
+account-change elements ask for approval in every permission mode (and are
+refused when no one can be asked). Redirect hops are not filtered by the
+browser itself; a page that lands on a blocked address is left before the
+model reads it, but use a network-level block (container firewall) where
+that matters.
 
 ### With `uv` (recommended)
 
@@ -723,6 +768,26 @@ terno --sandbox docker --sandbox-option image=python:3.13 ask ...
 `TERNO_SANDBOX_IMAGE` still works for the docker backend; equivalent to
 passing `--sandbox-option image=...`.
 
+### Where the browser runs
+
+The browser never runs in the code sandbox. By default Chromium is launched on
+this machine (the CLI; needs `uv run playwright install chromium`). With
+`TERNO_BROWSER_WS_ENDPOINT` set, the agent connects to a shared Playwright
+server instead (`playwright run-server`, same Playwright version as the
+client) and gives each session its own browser context:
+
+```bash
+TERNO_BROWSER_WS_ENDPOINT=ws://browser:3000/
+# Page traffic goes through this proxy (it should deny private addresses).
+TERNO_BROWSER_PROXY=http://egress-proxy:3128
+# Close the browser after this long without a call (0 = keep it).
+TERNO_BROWSER_IDLE_TIMEOUT_S=60
+```
+
+Hosts can pass `on_start` / `on_stop` callbacks in `BrowserConfig` (for
+example to take and free a browser slot). If the service restarts mid-session
+the next call fails with a clear error and the call after that reconnects.
+
 ### Sandbox plugins
 
 Third-party backends (QEMU, browser-based, vendor APIs) register via the
@@ -845,6 +910,7 @@ never the agent's own opinions.
 | `TERNO_MEMORY_ENABLED`        | `true`                        | Master kill-switch.           |
 | `TERNO_MEMORY_HOME`           | `<workdir>/.terno/memory`     | Storage location override.    |
 | `TERNO_MEMORY_TOP_K`          | `5`                           | Recall budget per turn.       |
+| `TERNO_MEMORY_EXTRACT_EVERY`  | `1` (CLI: `5`)                | Extract memories every N turns and at session end (1 = every turn, 0 = session end only). |
 | `TERNO_EMBEDDING_API_KEY`     | falls back to `OPENAI_API_KEY`| Embedding provider key.       |
 
 Per-session opt-out: `terno --no-memory chat`. Embedding requires the

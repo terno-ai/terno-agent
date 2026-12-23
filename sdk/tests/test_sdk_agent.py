@@ -115,6 +115,25 @@ def test_agent_from_config_forwards_benchmark_knobs(monkeypatch, tmp_path):
     assert captured["kwargs"]["run_python_timeout_s"] == 120
 
 
+def test_agent_from_config_forwards_permission_callback(monkeypatch, tmp_path):
+    captured = {}
+
+    def _fake_from_config(cls, config, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("terno_agent.sdk.TernoAgent.from_config", classmethod(_fake_from_config))
+
+    def prompter(request):
+        return None
+
+    Agent.from_config(
+        Config(llm_api_key="sk-test"), workdir=tmp_path, on_permission_request=prompter
+    )
+    assert captured["on_permission_request"] is prompter
+    assert captured.get("permission_mode") is None  # the mode stays the default (allow_all)
+
+
 def test_config_for_benchmark_disables_host_side_effects():
     base = Config(
         llm_provider="openai",

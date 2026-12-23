@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from terno_agent.core.events import (
     CompactionEvent,
@@ -199,7 +199,56 @@ def estimate_tokens(messages: list[Message]) -> int:
                 chars += len(tc.name) + len(_dumps(tc.arguments))
         elif isinstance(m, ToolResultMessage):
             chars += sum(len(r.content or "") for r in m.results)
+            images += sum(len(r.images) for r in m.results)
     return chars // _CHARS_PER_TOKEN + images * _IMAGE_TOKENS
+
+
+IMAGE_REMOVED_NOTE = "[earlier image removed from context to save tokens]"
+
+
+@dataclass
+class ToolImagePruner:
+    """Before an LLM call, keep only the newest ``keep_latest`` tool-result
+    images in the history.
+
+    Every image is re-sent on each later call (about 1,000 tokens each), and
+    an old screenshot rarely matters once the page has moved on. A dropped
+    image leaves a short note in its result's text so the model knows it can
+    take a new one.
+    """
+
+    keep_latest: int = 2
+
+    def __call__(self, ctx: HookContext) -> None:
+        prune_tool_images(ctx.history, self.keep_latest)
+
+
+def prune_tool_images(history: list[Message], keep_latest: int) -> int:
+    """Drop all but the newest ``keep_latest`` tool-result images, in place.
+    Returns how many were dropped."""
+    kept = 0
+    dropped = 0
+    for message in reversed(history):
+        if not isinstance(message, ToolResultMessage):
+            continue
+        for i in range(len(message.results) - 1, -1, -1):
+            result = message.results[i]
+            if not result.images:
+                continue
+            room = max(0, keep_latest - kept)
+            if room >= len(result.images):
+                kept += len(result.images)
+                continue
+            # Images in one result are kept from the end, like the history.
+            keep = result.images[len(result.images) - room:] if room else ()
+            kept += len(keep)
+            dropped += len(result.images) - len(keep)
+            message.results[i] = replace(
+                result,
+                content=f"{result.content}\n{IMAGE_REMOVED_NOTE}",
+                images=keep,
+            )
+    return dropped
 
 
 # ----- internals ---------------------------------------------------------- #
@@ -295,7 +344,10 @@ def _render_for_summary(messages: list[Message]) -> str:
         elif isinstance(m, ToolResultMessage):
             for r in m.results:
                 marker = "ERROR" if r.is_error else "ok"
-                parts.append(f"TOOL_RESULT [{marker}]:\n{_clip(r.content or '', _RESULT_CHARS)}")
+                images = f" [{len(r.images)} image(s)]" if r.images else ""
+                parts.append(
+                    f"TOOL_RESULT [{marker}]{images}:\n{_clip(r.content or '', _RESULT_CHARS)}"
+                )
         elif isinstance(m, SystemMessage):
             parts.append(f"SYSTEM_NOTE:\n{m.content}")
     return "\n\n".join(parts)
@@ -352,4 +404,11 @@ def _render_user_content(content) -> str:
     return "\n\n".join(rendered)
 
 
-__all__ = ["SUMMARY_HEADER", "CompactionHook", "estimate_tokens"]
+__all__ = [
+    "IMAGE_REMOVED_NOTE",
+    "SUMMARY_HEADER",
+    "CompactionHook",
+    "ToolImagePruner",
+    "estimate_tokens",
+    "prune_tool_images",
+]

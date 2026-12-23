@@ -16,6 +16,7 @@ from terno_agent.core.messages import (
     SystemMessage,
     TextPart,
     ToolCall,
+    ToolResult,
     ToolResultMessage,
     UserMessage,
 )
@@ -116,13 +117,23 @@ def _to_anthropic(msg: Message) -> dict[str, Any]:
                 {
                     "type": "tool_result",
                     "tool_use_id": r.call_id,
-                    "content": r.content,
+                    "content": _tool_result_content(r),
                     "is_error": r.is_error,
                 }
                 for r in msg.results
             ],
         }
     raise LLMError(f"Cannot serialize message role: {msg.role}")
+
+
+def _tool_result_content(result: ToolResult) -> str | list[dict[str, Any]]:
+    """Plain string, or text + image blocks when the tool returned images
+    (``tool_result`` accepts both)."""
+    if not result.images:
+        return result.content
+    # Anthropic rejects empty text blocks.
+    text = [TextPart(result.content)] if result.content else []
+    return _serialize_user_content([*text, *result.images])
 
 
 def _serialize_user_content(content: Any) -> str | list[dict[str, Any]]:

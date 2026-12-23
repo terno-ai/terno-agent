@@ -163,6 +163,7 @@ class Agent:
         background: BackgroundTasks | None = None,
         schedule_store: "ScheduleStore | None" = None,
         tool_thread_cleanup: Callable[[], None] | None = None,
+        on_permission_request: PermissionCallback | None = None,
     ) -> Agent:
         """Build an `Agent` from an explicit `Config`.
 
@@ -191,6 +192,9 @@ class Agent:
         delete scheduled tasks through the ``schedule_*`` tools.
         Pass ``tool_thread_cleanup`` to run a callable in each worker thread
         after a parallel tool call (e.g. ``django.db.connections.close_all``).
+        Pass ``on_permission_request`` to answer approval requests (e.g. the
+        browser's risky actions) by asking a person; it doesn't change the
+        permission mode. Without it those actions are refused.
         """
         return cls(
             config=config,
@@ -207,6 +211,7 @@ class Agent:
             background=background,
             schedule_store=schedule_store,
             tool_thread_cleanup=tool_thread_cleanup,
+            on_permission_request=on_permission_request,
         )
 
     # ----- Inference --------------------------------------------------------- #
@@ -303,6 +308,7 @@ class Agent:
         if self._closed:
             return
         self._closed = True
+        self._agent.close_browser()
         sandbox = getattr(self._agent, "sandbox", None)
         if sandbox is not None:
             closer = getattr(sandbox, "close", None)

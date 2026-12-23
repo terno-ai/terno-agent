@@ -207,3 +207,98 @@ def test_extractor_signals_on_complete_with_counts(
     assert fetched is not None
     assert fetched.type.value == "insight"
     assert "db.terno-prod" in fetched.body
+
+
+# ----- extraction frequency ---------------------------------------------------- #
+
+
+class _CountingExtractor(MemoryExtractor):
+    """Records each extraction instead of running the subagent."""
+
+    def __init__(self, every: int) -> None:
+        super().__init__(llm=None, store=None, workdir=Path("."), every=every,  # type: ignore[arg-type]
+                         wait=True)
+        self.runs: list[int] = []
+
+    def _run_safely(self, trace) -> None:
+        self.runs.append(sum(isinstance(m, UserMessage) for m in trace))
+
+
+def test_extraction_runs_every_n_turns_and_at_session_end(
+    isolated_memory_dirs: Path, stub_embedder
+) -> None:
+    workdir = isolated_memory_dirs / "p"
+    workdir.mkdir()
+    extractor = _CountingExtractor(every=2)
+    agent = TernoAgent(_OneShotLLM(), workdir=workdir,
+                       memory_store=MemoryStore(workdir, stub_embedder),
+                       memory_extractor=extractor)
+    for turn in ("one", "two", "three"):
+        agent.run(turn)
+    assert extractor.runs == [2]  # after turn two, with the whole history
+    agent.flush_memory()
+    assert extractor.runs == [2, 3]  # turn three, at session end
+    agent.flush_memory()
+    assert extractor.runs == [2, 3]  # nothing new since
+
+
+def test_extract_every_zero_waits_for_session_end_and_clear_flushes() -> None:
+    extractor = _CountingExtractor(every=0)
+    for n in range(1, 4):
+        extractor.on_turn([UserMessage("u")] * n)
+    assert extractor.runs == []
+    extractor.flush(wait=False)
+    assert extractor.runs == [3]
+
+
+def test_extract_every_reads_env(monkeypatch) -> None:
+    from terno_agent.config import Config
+
+    monkeypatch.delenv("TERNO_MEMORY_EXTRACT_EVERY", raising=False)
+    assert Config.from_env().memory_extract_every == 1  # SDK default: every turn
+    assert MemoryExtractor(llm=None, store=None, workdir=Path(".")).every == 1  # type: ignore[arg-type]
+    monkeypatch.setenv("TERNO_MEMORY_EXTRACT_EVERY", "1")
+    assert Config.from_env().memory_extract_every == 1
+
+
+def test_background_extractor_logs_no_token_lines(
+    isolated_memory_dirs: Path, stub_embedder, capsys
+) -> None:
+    workdir = isolated_memory_dirs / "p"
+    workdir.mkdir()
+    extractor = MemoryExtractor(llm=_OneShotLLM(), store=MemoryStore(workdir, stub_embedder),
+                                workdir=workdir, wait=True)
+    extractor.extract([UserMessage("hi"), AssistantMessage(content="hello")])
+    out = capsys.readouterr()
+    assert "[tokens]" not in out.err and "[memory]" not in out.out
+
+
+def test_cli_memory_notice_waits_for_the_next_prompt() -> None:
+    import io
+
+    from rich.console import Console
+
+    from terno_agent.cli import _make_memory_notifier
+
+    out = io.StringIO()
+    notifier = _make_memory_notifier(Console(file=out))
+    notifier(ExtractionResult(saved=1))
+    assert out.getvalue() == ""  # nothing printed from the background thread
+    notifier.show()
+    notifier.show()
+    assert out.getvalue().count("memory updated") == 1
+
+
+def test_cli_extracts_every_five_turns_unless_env_says_otherwise(monkeypatch) -> None:
+    import argparse
+
+    from terno_agent import cli
+
+    seen = []
+    monkeypatch.setattr(cli.TernoAgent, "from_env",
+                        classmethod(lambda cls, **_k: seen.append(cli.Config.from_env()) or "a"))
+    monkeypatch.delenv("TERNO_MEMORY_EXTRACT_EVERY", raising=False)
+    cli._build_agent(argparse.Namespace())
+    monkeypatch.setenv("TERNO_MEMORY_EXTRACT_EVERY", "2")
+    cli._build_agent(argparse.Namespace())
+    assert [c.memory_extract_every for c in seen] == [5, 2]

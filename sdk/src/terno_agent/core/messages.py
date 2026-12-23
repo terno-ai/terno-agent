@@ -27,13 +27,6 @@ class ToolCall:
     arguments: dict[str, Any]
 
 
-@dataclass(slots=True)
-class ToolResult:
-    call_id: str
-    content: str
-    is_error: bool = False
-
-
 @dataclass(slots=True, frozen=True)
 class TextPart:
     text: str
@@ -45,6 +38,16 @@ class ImagePart:
     filename: str
     mime_type: str
     path: Path
+
+
+@dataclass(slots=True)
+class ToolResult:
+    call_id: str
+    content: str
+    is_error: bool = False
+    # Images the tool returned (e.g. a browser screenshot), stored as files so
+    # the history stays light; each provider client decides how to send them.
+    images: tuple[ImagePart, ...] = ()
 
 
 @dataclass(slots=True, frozen=True)

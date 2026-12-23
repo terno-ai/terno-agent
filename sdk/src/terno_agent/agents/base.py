@@ -64,7 +64,7 @@ from terno_agent.core.parallel import (
     is_parallel_safe,
     route_event,
 )
-from terno_agent.core.tool import Tool
+from terno_agent.core.tool import Tool, ToolOutput
 from terno_agent.core.tool_output import ToolOutputLimiter
 from terno_agent.llm.base import LLMClient
 
@@ -437,6 +437,12 @@ class BaseAgent:
         token = enter_call(self, tc.id)
         try:
             output = tool.run(**tc.arguments)
+            if isinstance(output, ToolOutput):
+                return ToolResult(
+                    call_id=tc.id,
+                    content=self._limit(tc, output.text),
+                    images=tuple(output.images),
+                )
             return ToolResult(call_id=tc.id, content=self._limit(tc, output), is_error=False)
         except AgentCancelled:
             raise
@@ -462,6 +468,7 @@ class BaseAgent:
             call_id=result.call_id,
             content=f"{result.content}\n\n<notice>\n{notices}\n</notice>",
             is_error=result.is_error,
+            images=result.images,
         )
 
     def _collect_notices(self) -> str:
@@ -496,9 +503,15 @@ class BaseAgent:
         self.cancel_token.check()
         self._emit(TextDelta(agent=self.name, text=text))
 
+    # Background agents (the memory extractor) set this: their diagnostic
+    # lines (``[tokens]``, ``[memory]``) would print over the user's prompt.
+    quiet = False
+
     def _log_call_tokens(self, step: int, response, schemas) -> None:
         """One line per LLM call: what the provider counted, and roughly
         where it went (tool schemas / system prompt / conversation history)."""
+        if self.quiet:
+            return
         payload = [[s.name, s.description, s.parameters] for s in schemas]
         tools = len(json.dumps(payload, default=str)) // 4
         system = estimate_tokens(self.history[:1])
@@ -511,6 +524,8 @@ class BaseAgent:
         )
 
     def _log_turn_tokens(self, steps: int, start_in: int, start_out: int, start_calls: int) -> None:
+        if self.quiet:
+            return
         _log_tokens(
             f"{self.name} turn total: {self.usage.llm_calls - start_calls} calls, {steps} steps, "
             f"in={self.usage.total_input_tokens - start_in:,} "
