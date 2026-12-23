@@ -56,7 +56,11 @@ jobs:
           git commit -m "bumped version to $(uvx hatch version)"
           git push origin HEAD:${{ github.ref_name }}
 
-      - run: uv sync --extra dev
+      - run: uv sync --extra dev --extra browser
+
+      - name: install Chromium for browser tests
+        shell: bash
+        run: uv run playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
 
       - name: run tests
         run: uv run pytest tests/ -v

@@ -42,7 +42,11 @@ jobs:
 
       - uses: astral-sh/setup-uv@v3
 
-      - run: uv sync --extra dev
+      - run: uv sync --extra dev --extra browser
+
+      - name: install Chromium for browser tests
+        shell: bash
+        run: uv run playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
 
       - name: run tests
         if: matrix.python-version != '3.10'
