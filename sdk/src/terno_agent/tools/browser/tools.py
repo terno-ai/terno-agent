@@ -17,6 +17,7 @@ time.
 from __future__ import annotations
 
 import base64
+import logging
 import re
 import uuid
 from pathlib import Path
@@ -30,11 +31,17 @@ from terno_agent.tools.browser.engine import SNAPSHOT_MAX_CHARS
 from terno_agent.tools.browser.safety import wrap_untrusted
 from terno_agent.tools.browser.session import BrowserSession
 
+logger = logging.getLogger(__name__)
+
 SCREENSHOT_DIR = ".terno/screenshots"
 # A query string (or fragment) longer than this is shown as "?…": tracking and
 # session parameters cost tokens and rarely matter; refs act on the element.
 URL_TAIL_MAX = 40
 _URL_TAIL = re.compile(r"(https?://[^\s?#\"'<>]+)([?#][^\s\"'<>]*)")
+LOGIN_UNAVAILABLE = (
+    "Secure sign-in is only available in the Terno web chat. Tell the user to run this "
+    "request from the Terno web app; never ask for credentials in chat."
+)
 _REF = {"type": "string", "description": "Element ref from browser_snapshot, e.g. 'e12'."}
 
 
@@ -52,16 +59,27 @@ class _BrowserTool:
         return ToolSchema(name=self.name, description=self.description, parameters=self.parameters)
 
     def run(self, **kwargs: Any) -> str | ToolOutput:
-        output = self.execute(**kwargs)
-        notes = self.session.take_notes()
+        try:
+            output = self.execute(**kwargs)
+            notes = self.session.take_notes()
+        except ToolError as exc:
+            message = self._scrub(str(exc))
+            if message == str(exc):
+                raise
+            raise ToolError(message) from None
         suffix = ""
         if notes:
             suffix = "\nNotes:\n" + "\n".join(f"- {note}" for note in notes)
         # Titles, page text, dialog messages: all of it comes from the page.
         if isinstance(output, ToolOutput):
-            text = shorten_urls(output.text + suffix)
+            text = shorten_urls(self._scrub(output.text + suffix))
             return ToolOutput(text=wrap_untrusted(text), images=output.images)
-        return wrap_untrusted(shorten_urls(output + suffix))
+        return wrap_untrusted(shorten_urls(self._scrub(output + suffix)))
+
+    def _scrub(self, text: str) -> str:
+        """Without any password or code the user entered in a sign-in card."""
+        secrets = getattr(self.session, "secrets", None)
+        return secrets.scrub(text) if secrets is not None else text
 
     def execute(self, **kwargs: Any) -> str | ToolOutput:  # pragma: no cover
         raise NotImplementedError
@@ -180,6 +198,65 @@ class BrowserTypeTool(_BrowserTool):
         # The typed text is never echoed back: it may be a password.
         enter = " and pressed Enter" if submit else ""
         return f"Typed {len(text)} characters into {ref}{enter}.{_changed(changed)}"
+
+
+class BrowserRequestLoginTool(_BrowserTool):
+    name = "browser_request_login"
+    description = (
+        "Ask the user to sign in on this page. They type into a secure card; you "
+        "never see the values. Pass the refs of the fields shown."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "username_ref": {"type": "string"},
+            "password_ref": {"type": "string"},
+            "otp_ref": {"type": "string", "description": "One-time code field."},
+            "submit_ref": {"type": "string", "description": "Button to click after."},
+        },
+    }
+
+    @property
+    def _ask(self) -> Any:
+        return getattr(getattr(self.session, "config", None), "on_credentials_request", None)
+
+    def run(self, **kwargs: Any) -> str | ToolOutput:
+        if self._ask is None:
+            return LOGIN_UNAVAILABLE  # our own instruction, so not wrapped as page content
+        return super().run(**kwargs)
+
+    def execute(self, **kwargs: Any) -> str:
+        refs = {
+            name: str(kwargs[f"{name}_ref"])
+            for name in ("username", "password", "otp") if kwargs.get(f"{name}_ref")
+        }
+        if not refs:
+            raise ToolError("Pass the ref of at least one sign-in field.")
+        submit_ref = kwargs.get("submit_ref") or None
+        origin = self.session.call("login_origin", refs=refs, submit_ref=submit_ref)
+        try:
+            with self.session.held_open():
+                answer = self._ask(origin, list(refs))
+        except Exception:
+            logger.exception("The sign-in request failed")
+            answer = None
+        if not answer or not all(isinstance(answer.get(n), str) and answer[n] for n in refs):
+            return "Login cancelled. Don't ask again; ask the user how to continue."
+        values = {name: answer[name] for name in refs}
+        answer = None
+        # The username stays readable: pages show it as ordinary content.
+        self.session.secrets.remember(values[n] for n in ("password", "otp") if n in values)
+        try:
+            page = self.session.call(
+                "fill_login", origin=origin, refs=refs, values=values, submit_ref=submit_ref)
+        finally:
+            values.clear()
+        if submit_ref is None:
+            return f"Filled in the sign-in fields; not submitted yet. At {_login_page(page)}"
+        return (
+            f"Sign-in submitted; now at {_login_page(page)}. "
+            "Take a snapshot to see whether it worked."
+        )
 
 
 class BrowserPressTool(_BrowserTool):
@@ -368,7 +445,7 @@ class BrowserWaitTool(_BrowserTool):
 
 _TOOL_CLASSES = (
     BrowserNavigateTool, BrowserSnapshotTool, BrowserGetTextTool, BrowserFindTool,
-    BrowserClickTool, BrowserTypeTool, BrowserPressTool, BrowserScrollTool,
+    BrowserClickTool, BrowserTypeTool, BrowserRequestLoginTool, BrowserPressTool, BrowserScrollTool,
     BrowserSelectTool, BrowserHoverTool, BrowserScreenshotTool, BrowserTabsTool,
     BrowserConsoleTool, BrowserNetworkTool, BrowserEvalTool, BrowserWaitTool,
 )
@@ -420,6 +497,10 @@ def shorten_urls(text: str) -> str:
 def _page(result: dict) -> str:
     title = result.get("title") or "(untitled)"
     return f"{title!r} {result.get('url', '')}"
+
+
+def _login_page(result: dict) -> str:
+    return f"{result.get('title') or '(untitled)'!r} {result.get('origin', '')}"
 
 
 def _changed(changed: dict) -> str:

@@ -21,7 +21,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .drivers import BrowserDriver, LocalDriver
-from .page_script import PAGE_SCRIPT, REF_ATTR
+from .page_script import (
+    FIELD_SCRIPT,
+    LOGIN_FORM_SCRIPT,
+    MARK_SECRET_SCRIPT,
+    PAGE_SCRIPT,
+    REF_ATTR,
+)
 from .url_policy import UrlPolicy
 
 CONSOLE_BUFFER = 200
@@ -43,6 +49,16 @@ _NOTE_TEXT_CHARS = 200
 _UNSAFE_FILENAME = re.compile(r"[^A-Za-z0-9._-]+")
 _REF = re.compile(r"^e\d+$")
 _SCROLL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
+# Input types a sign-in value may go into. A password only ever goes into a
+# password field, never into one that shows or publishes it.
+_LOGIN_FIELD_TYPES = {
+    "username": {"text", "email", "tel", "number"},
+    "password": {"password"},
+    "otp": {"text", "tel", "number", "password"},
+}
+LOGIN_IN_URL = (
+    "This site's login form sends credentials in the URL; not filling it for safety."
+)
 # Bot checks (Cloudflare, CAPTCHAs): the model must stop, never try to pass them.
 _CHALLENGE_TITLE = re.compile(
     r"just a moment|attention required|verify(ing)? you are (a )?human|are you a robot|"
@@ -89,7 +105,11 @@ class BrowserEngine:
         launch_args: tuple[str, ...] = (),
         channel: str = "",
         driver: BrowserDriver | None = None,
+        passwords: Any = None,
     ) -> None:
+        # A SecretScrubber (safety.py) that knows the passwords typed in here.
+        self.passwords = passwords
+        self._login_in_url = False
         self.driver = driver or LocalDriver()
         self.lost = False
         self.launch_args = list(launch_args)
@@ -275,6 +295,82 @@ class BrowserEngine:
         if submit:
             target.press("Enter")
         return self._changes(before)
+
+    def login_origin(self, refs: dict[str, str], submit_ref: str | None = None) -> str:
+        """Check the sign-in fields (``refs``: field name -> ref) and return
+        the origin of the page they are on."""
+        origin = _origin(self._require_page().url)
+        if not origin:
+            raise BrowserCommandError("This page has no web address to sign in to.")
+        self._login_elements(origin, refs, submit_ref)
+        return origin
+
+    def fill_login(self, origin: str, refs: dict[str, str], values: dict[str, str],
+                   submit_ref: str | None = None) -> dict:
+        """Type ``values`` into the fields if the page is still on ``origin``.
+        Empties ``values``; no error or result ever contains them."""
+        self._login_in_url = False
+        try:
+            before = self._where()
+            # Handles belong to this document: after a navigation they fail
+            # instead of finding a look-alike field on the new page.
+            fields, submit = self._login_elements(origin, refs, submit_ref)
+            if self.passwords is not None and "password" in values:
+                self.passwords.remember([values["password"]])
+            try:
+                for name, element in fields.items():
+                    element.evaluate(MARK_SECRET_SCRIPT)
+                    self._check_login_field(name, element, origin)
+                    element.fill(values[name])
+                if submit is not None:
+                    submit.click()
+            except Exception:
+                _empty(fields.values())
+                # "from None": Playwright's message can quote what was typed.
+                raise BrowserCommandError(
+                    "could not fill in the sign-in form (the page changed or a field "
+                    "can't be edited); take a new browser_snapshot."
+                ) from None
+        finally:
+            values.clear()
+        self._changes(before)
+        if self._login_in_url:
+            _empty(fields.values())
+            raise BrowserCommandError(LOGIN_IN_URL)
+        page = self._require_page()
+        parts = urlsplit(page.url)
+        return {"url": f"{_origin(page.url)}{parts.path}", "origin": _origin(page.url),
+                "title": page.title()}
+
+    def _login_elements(self, origin: str, refs: dict[str, str],
+                        submit_ref: str | None) -> tuple[dict[str, Any], Any]:
+        found = {name: self._locate(ref).element_handle() for name, ref in refs.items()}
+        for name, element in found.items():
+            self._check_login_field(name, element, origin)
+        submit = self._locate(submit_ref).element_handle() if submit_ref else None
+        for element in found.values():
+            form = element.evaluate(LOGIN_FORM_SCRIPT, submit)
+            if form["otherForm"]:
+                raise BrowserCommandError("submit_ref is not a button of the sign-in form.")
+            # No method at all usually means the page's own script sends the form;
+            # if it doesn't, _on_route stops the password from leaving in a URL.
+            if form["method"] == "get":
+                raise BrowserCommandError(LOGIN_IN_URL)
+        return found, submit
+
+    @staticmethod
+    def _check_login_field(name: str, element: Any, origin: str) -> None:
+        try:
+            info = element.evaluate(FIELD_SCRIPT)
+        except Exception:
+            info = {"origin": None}
+        if info["origin"] != origin:
+            raise BrowserCommandError(
+                f"The page is no longer on {origin}, so nothing was typed; "
+                "take a new browser_snapshot."
+            )
+        if info["tag"] != "INPUT" or info["type"] not in _LOGIN_FIELD_TYPES[name]:
+            raise BrowserCommandError(f"The {name} ref is not a {name} field.")
 
     def press(self, key: str) -> dict:
         before = self._where()
@@ -486,6 +582,12 @@ class BrowserEngine:
         if url.split(":", 1)[0].lower() in ("data", "blob"):
             route.continue_()
             return
+        if self._sends_password(route.request):
+            self._login_in_url = True
+            # "aborted" leaves the page as it is; others show an error page at this URL.
+            route.abort("aborted")
+            self._notes.append(LOGIN_IN_URL)
+            return
         reason = self.policy.check(url)
         if reason is None:
             route.continue_()
@@ -494,6 +596,13 @@ class BrowserEngine:
         if reason not in self._blocked_noted:  # once per reason per tool call
             self._blocked_noted.add(reason)
             self._notes.append(f"Blocked a request to {_clip(url)}: {reason}.")
+
+    def _sends_password(self, request: Any) -> bool:
+        """A page load whose query holds a password from a sign-in card."""
+        if self.passwords is None or not request.is_navigation_request():
+            return False
+        query = urlsplit(request.url).query
+        return self.passwords.scrub(query) != query
 
     def _prepared_page(self) -> Any:
         page = self._require_page()
@@ -568,6 +677,20 @@ class BrowserEngine:
             self.page = pages[-1] if pages else self._context.new_page()
             self._notes.append("The active tab was closed; switched to another tab.")
         return self.page
+
+
+def _empty(fields: Any) -> None:
+    for element in fields:
+        try:
+            element.fill("", timeout=1000)
+        except Exception:
+            pass  # gone with its page
+
+
+def _origin(url: str) -> str:
+    """scheme://host[:port] of a web page, or "" for anything else."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}" if parts.scheme in ("http", "https") else ""
 
 
 def _recent(entries: deque, pattern: str | None, fields: tuple[str, ...]) -> list[dict]:

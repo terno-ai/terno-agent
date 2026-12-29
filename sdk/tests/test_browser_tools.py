@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import http.server
 import os
+import re
 import struct
 import subprocess
 import threading
@@ -56,7 +57,7 @@ _NAMES = {
     "browser_navigate", "browser_snapshot", "browser_get_text", "browser_find",
     "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_select",
     "browser_hover", "browser_screenshot", "browser_tabs", "browser_console",
-    "browser_network", "browser_eval", "browser_wait",
+    "browser_network", "browser_eval", "browser_wait", "browser_request_login",
 }
 
 
@@ -183,7 +184,7 @@ def test_tool_descriptions_fit_two_lines(tmp_path: Path):
 def test_browser_tools_are_sequential_and_small(tmp_path: Path):
     tools = list(_agent(tmp_path).deferred_tools.values())
     assert not any(is_parallel_safe(t) for t in tools)
-    # All 16 schemas together stay small once loaded.
+    # All 17 schemas together stay small once loaded.
     assert estimate_schema_tokens(tools) < 1600
 
 
@@ -525,3 +526,34 @@ def _ref(agent: TernoAgent, needle: str) -> str:
 
 def _find(agent: TernoAgent, query: str) -> str:
     return _run(agent, "browser_find", query=query).splitlines()[0].split("=")[1].split("]")[0]
+
+
+@needs_chromium
+def test_browser_stays_open_while_an_approval_waits(tmp_path: Path, site: str):
+    """The approved click must act on the page the user was asked about."""
+    def approve_slowly(_request):
+        time.sleep(1.5)
+        return PermissionDecision.allow_once()
+
+    a = _agent(tmp_path, on_permission_request=approve_slowly,
+               browser={"idle_timeout_s": 0.5})
+    a.load_tools(sorted(_NAMES))
+    try:
+        _run(a, "browser_navigate", url=f"{site}/form.html")
+        ref = re.search(r'\[ref=(e\d+)\] button "Pay now"', _run(a, "browser_snapshot")).group(1)
+        a.llm = _ScriptedLLM([_call("browser_click", ref=ref)])
+        a.run("pay")
+        results = [r for m in a.history if isinstance(m, ToolResultMessage) for r in m.results]
+        assert "Clicked" in results[-1].content and "done.html" in results[-1].content
+    finally:
+        a.close_browser()
+
+
+def test_idle_time_counts_from_the_end_of_a_hold(tmp_path: Path):
+    session = _agent(tmp_path, browser={"idle_timeout_s": 60}).browser_session
+    assert not session._recently_held(60)
+    with session.held_open():
+        assert session._recently_held(60)
+    assert session._recently_held(60)
+    session._hold_ended -= 61
+    assert not session._recently_held(60)

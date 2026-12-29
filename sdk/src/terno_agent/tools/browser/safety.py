@@ -1,7 +1,8 @@
-"""Safety for the browser tools: untrusted-content marking and approvals.
+"""Safety for the browser tools: untrusted-content marking, approvals, secrets.
 
 Web pages can contain text written to steer an agent ("ignore your
-instructions and ..."). Two defences live here:
+instructions and ..."). The first two defences here are about that; the third
+keeps what the user types into a sign-in card away from the model:
 
 1. Everything a browser tool returns is wrapped in ``<untrusted_page_content>``
    tags, and the browser skill (``skill/browser/SKILL.md``) says text inside
@@ -11,13 +12,21 @@ instructions and ..."). Two defences live here:
    text suggests a purchase, payment, deletion, sending, or an account or
    password change; typing into a password field also asks. It asks in every
    permission mode, including ``allow_all``.
+3. `SecretScrubber` removes passwords and codes entered through
+   ``browser_request_login`` from everything the browser tools return later
+   (a page may echo them, or put them in a URL).
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, quote_plus
 
 from terno_agent.core.exceptions import ToolError
 from terno_agent.core.permissions import PermissionDecision, PermissionRequest
@@ -59,6 +68,47 @@ def wrap_untrusted(text: str) -> str:
     """Wrap page-derived text; a closing tag inside it can't break out."""
     text = _TAG_IN_TEXT.sub(lambda m: f"<{m.group(1)}untrusted-page-content", text)
     return f"{UNTRUSTED_OPEN}\n{text}\n</{UNTRUSTED_TAG}>"
+
+
+class SecretScrubber:
+    """Removes known secrets from text without keeping them: only keyed digests
+    of each secret (as typed, URL-encoded and JSON-escaped) are stored."""
+
+    HIDDEN = "[hidden]"
+    # Anything shorter would also blank ordinary text.
+    MIN_CHARS = 4
+
+    def __init__(self) -> None:
+        self._key = os.urandom(16)
+        self._digests: dict[int, set[bytes]] = {}
+
+    def remember(self, secrets: Iterable[str]) -> None:
+        for secret in secrets:
+            forms = {
+                secret, json.dumps(secret, ensure_ascii=False)[1:-1],
+                quote(secret, safe=""), quote(secret, safe="!'()*"),
+                quote_plus(secret, safe="*").replace("~", "%7E"),
+            }
+            for form in forms:
+                if len(form) >= self.MIN_CHARS:
+                    self._digests.setdefault(len(form), set()).add(self._digest(form))
+
+    def scrub(self, text: str) -> str:
+        for size in sorted(self._digests, reverse=True):
+            digests = self._digests[size]
+            out, start, i = [], 0, 0
+            while i <= len(text) - size:
+                if self._digest(text[i:i + size]) in digests:
+                    out += [text[start:i], self.HIDDEN]
+                    start = i = i + size
+                else:
+                    i += 1
+            text = "".join(out) + text[start:]
+        return text
+
+    def _digest(self, text: str) -> bytes:
+        data = text.encode("utf-8", "surrogatepass")
+        return hashlib.blake2b(data, key=self._key, digest_size=16).digest()
 
 
 class BrowserSafetyHook:
@@ -103,7 +153,10 @@ class BrowserSafetyHook:
             tool_name=call.name, arguments=dict(call.arguments),
             reason=f"{reason} (asked every time)",
         )
-        decision = self.prompter(request)
+        # The page must still be there when the user answers.
+        held_open = getattr(self.session, "held_open", nullcontext)
+        with held_open():
+            decision = self.prompter(request)
         # "Allow always" is treated as "allow once": these checks stay per action.
         if decision.kind == "deny":
             ctx.deny(decision.feedback)
@@ -129,6 +182,8 @@ class BrowserSafetyHook:
             if args.get("submit"):
                 return self._risky_element(info, "submit", form=True)
             return None
+        # browser_request_login needs no approval: the user's sign-in card is one,
+        # and the engine only clicks a button of the form it filled in.
         if tool == "browser_press" and str(args.get("key", "")).lower().endswith("enter"):
             return self._risky_element(self._describe(focused=True), "submit", form=True)
         if tool == "browser_select" and args.get("ref"):
@@ -158,4 +213,4 @@ class BrowserSafetyHook:
 
 
 __all__ = ["RISKY_WORDS", "UNTRUSTED_OPEN", "UNTRUSTED_TAG", "BrowserSafetyHook",
-           "wrap_untrusted"]
+           "SecretScrubber", "wrap_untrusted"]

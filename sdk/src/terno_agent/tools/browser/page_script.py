@@ -10,6 +10,8 @@ next number. Actions find elements by that attribute.
 """
 
 REF_ATTR = "data-terno-ref"
+# On fields filled from a sign-in card: their value is never read back.
+SECRET_ATTR = "data-terno-secret"
 
 # Defines window.__terno (idempotent) with snapshot / find / text / describe.
 PAGE_SCRIPT = r"""
@@ -119,7 +121,9 @@ PAGE_SCRIPT = r"""
     if (role === "heading") bits.push("level=" + (el.tagName.match(/\d/)?.[0]
       || el.getAttribute("aria-level") || "2"));
     if (["textbox", "searchbox", "combobox", "spinbutton"].includes(role)) {
-      if (el.type === "password") { if (el.value) bits.push('value="***"'); }
+      if (el.type === "password" || el.hasAttribute("data-terno-secret")) {
+        if (el.value) bits.push('value="***"');
+      }
       else if (el.tagName === "SELECT") {
         bits.push(`value="${clip(el.selectedOptions[0]?.text || "", 40)}"`);
         const opts = [...el.options].slice(0, 10).map((o) => clip(o.text, 30));
@@ -225,3 +229,23 @@ PAGE_SCRIPT = r"""
   window.__terno = { snapshot, find, mainText, describe };
 }
 """
+
+# Which document a field belongs to and what it is, read in one step.
+FIELD_SCRIPT = """(el) => ({
+  origin: el.isConnected ? el.ownerDocument.defaultView?.location.origin : null,
+  tag: el.tagName, type: (el.type || "").toLowerCase(),
+})"""
+
+# How a sign-in field's form is sent. ``submit`` is the button to click, or null.
+LOGIN_FORM_SCRIPT = """(el, submit) => ({
+  method: (submit?.getAttribute("formmethod") || el.form?.getAttribute("method") || "")
+    .toLowerCase(),
+  otherForm: !!submit && !!el.form && (submit.form || submit.closest("form")) !== el.form,
+})"""
+
+# Marks a field and draws its text as dots, so neither a snapshot nor a
+# screenshot shows it, even after a "show password" button.
+MARK_SECRET_SCRIPT = f"""(el) => {{
+  el.setAttribute("{SECRET_ATTR}", "");
+  el.style.setProperty("-webkit-text-security", "disc", "important");
+}}"""

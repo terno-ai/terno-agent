@@ -17,8 +17,10 @@ import logging
 import queue
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -28,6 +30,7 @@ from terno_agent.core.exceptions import ToolError
 from terno_agent.tools.browser.drivers import driver_for
 from terno_agent.tools.browser.engine import BrowserEngine, BrowserLostError
 from terno_agent.tools.browser.limits import BrowserLimits
+from terno_agent.tools.browser.safety import SecretScrubber
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +74,9 @@ class LocalBrowserSession:
         self.workdir = workdir
         self.cancel_token = cancel_token
         self.limits = BrowserLimits.from_config(config)
+        self.secrets = SecretScrubber()
+        self._held_open = False
+        self._hold_ended: float | None = None
         self._queue: queue.Queue = queue.Queue()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -106,6 +112,22 @@ class LocalBrowserSession:
             return []
         return self.call("take_notes")
 
+    @contextmanager
+    def held_open(self) -> Iterator[None]:
+        """No idle close meanwhile (the user is answering a card); idle time
+        counts from the end."""
+        self._held_open = True
+        try:
+            yield
+        finally:
+            self._hold_ended = time.monotonic()
+            self._held_open = False
+
+    def _recently_held(self, idle: float) -> bool:
+        return self._held_open or (
+            self._hold_ended is not None and time.monotonic() - self._hold_ended < idle
+        )
+
     def close(self) -> None:
         """Shut Chromium down. Safe to call more than once."""
         with self._lock:
@@ -129,6 +151,7 @@ class LocalBrowserSession:
             self._thread = None
             self._queue = queue.Queue()
             self.limits.reset()
+            self.secrets = SecretScrubber()
 
     # ----- internals ---------------------------------------------------- #
 
@@ -179,6 +202,7 @@ class LocalBrowserSession:
             blocked_domains=self.config.blocked_domains,
             channel=self.config.channel,
             driver=driver_for(self.config),
+            passwords=SecretScrubber(),
         )
         try:
             engine.start()
@@ -202,8 +226,8 @@ class LocalBrowserSession:
                 item = self._queue.get(timeout=idle)
             except queue.Empty:
                 with self._lock:
-                    if not self._queue.empty():
-                        continue  # a call arrived just now
+                    if self._recently_held(idle) or not self._queue.empty():
+                        continue  # a call is coming, or arrived just now
                     self._restartable = True
                 logger.info("Closing the browser after %ss without a call.", idle)
                 return

@@ -103,6 +103,12 @@ class BrowserConfig:
     on_start: Callable[[], None] | None = field(default=None, compare=False, repr=False)
     # Called once the browser it started has closed (turn end, idle, lost).
     on_stop: Callable[[], None] | None = field(default=None, compare=False, repr=False)
+    # Asks the user to sign in, for browser_request_login: called with the page's
+    # origin and the fields wanted ("username", "password", "otp"); returns their
+    # values, or None if the user cancelled. None here = interactive login is off.
+    on_credentials_request: Callable[[str, list[str]], dict[str, str] | None] | None = field(
+        default=None, compare=False, repr=False
+    )
     # Close the browser after this many seconds without a browser call; the
     # next call starts a new one. 0 = keep it until the session closes.
     idle_timeout_s: float = 0
