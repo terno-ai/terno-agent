@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 from dotenv import find_dotenv, load_dotenv
 
@@ -107,6 +108,12 @@ class BrowserConfig:
     # origin and the fields wanted ("username", "password", "otp"); returns their
     # values, or None if the user cancelled. None here = interactive login is off.
     on_credentials_request: Callable[[str, list[str]], dict[str, str] | None] | None = field(
+        default=None, compare=False, repr=False
+    )
+    # Lets the user drive the browser, for browser_request_takeover: called with
+    # the reason and a TakeoverController; returns "done", or anything else if the
+    # user cancelled. None here = the user can't take over.
+    on_takeover_request: Callable[[str, Any], str | None] | None = field(
         default=None, compare=False, repr=False
     )
     # Close the browser after this many seconds without a browser call; the

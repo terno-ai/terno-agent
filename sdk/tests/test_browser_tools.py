@@ -57,7 +57,7 @@ _NAMES = {
     "browser_navigate", "browser_snapshot", "browser_get_text", "browser_find",
     "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_select",
     "browser_hover", "browser_screenshot", "browser_tabs", "browser_console",
-    "browser_network", "browser_eval", "browser_wait", "browser_request_login",
+    "browser_network", "browser_eval", "browser_wait", "browser_request_takeover",
 }
 
 
@@ -150,6 +150,12 @@ def test_skill_not_loaded_sends_no_browser_schemas(tmp_path: Path):
     assert not a.browser_session.started
 
 
+def test_the_sign_in_card_is_offered_only_when_the_host_has_one(tmp_path: Path):
+    assert "browser_request_login" not in _agent(tmp_path).deferred_tools
+    a = _agent(tmp_path, browser={"on_credentials_request": lambda *_: None})
+    assert set(a.deferred_tools) == _NAMES | {"browser_request_login"}
+
+
 def test_skill_catalog_entry_and_body_are_short(tmp_path: Path):
     skill = _agent(tmp_path).skill_catalog.skills["browser"]
     assert "\n" not in skill.description and len(skill.description) <= 100
@@ -177,14 +183,16 @@ def test_tool_search_also_loads_the_group(tmp_path: Path):
 
 
 def test_tool_descriptions_fit_two_lines(tmp_path: Path):
-    for tool in _agent(tmp_path).deferred_tools.values():
+    a = _agent(tmp_path, browser={"on_credentials_request": lambda *_: None})
+    for tool in a.deferred_tools.values():
         assert len(tool.schema.description) <= 160, tool.schema.name
 
 
 def test_browser_tools_are_sequential_and_small(tmp_path: Path):
-    tools = list(_agent(tmp_path).deferred_tools.values())
+    a = _agent(tmp_path, browser={"on_credentials_request": lambda *_: None})
+    tools = list(a.deferred_tools.values())
     assert not any(is_parallel_safe(t) for t in tools)
-    # All 17 schemas together stay small once loaded.
+    # All 18 schemas together stay small once loaded.
     assert estimate_schema_tokens(tools) < 1600
 
 

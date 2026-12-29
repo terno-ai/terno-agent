@@ -71,6 +71,11 @@ class BrowserLimits:
         self.pages = 0
         self._started_at: float | None = None
 
+    def exclude(self, seconds: float) -> None:
+        """Time that doesn't count towards the cap (the user had the browser)."""
+        if self._started_at is not None:
+            self._started_at += seconds
+
     def starting(self) -> None:
         """Call before launching the browser; runs ``on_start`` once per session."""
         if self._start_announced or self.on_start is None:

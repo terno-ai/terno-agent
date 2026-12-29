@@ -28,6 +28,7 @@ from .page_script import (
     PAGE_SCRIPT,
     REF_ATTR,
 )
+from .takeover import TakeoverController, run_takeover
 from .url_policy import UrlPolicy
 
 CONSOLE_BUFFER = 200
@@ -341,6 +342,9 @@ class BrowserEngine:
         parts = urlsplit(page.url)
         return {"url": f"{_origin(page.url)}{parts.path}", "origin": _origin(page.url),
                 "title": page.title()}
+
+    def takeover(self, control: TakeoverController) -> dict:
+        return run_takeover(self, control)
 
     def _login_elements(self, origin: str, refs: dict[str, str],
                         submit_ref: str | None) -> tuple[dict[str, Any], Any]:

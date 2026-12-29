@@ -249,3 +249,34 @@ MARK_SECRET_SCRIPT = f"""(el) => {{
   el.setAttribute("{SECRET_ATTR}", "");
   el.style.setProperty("-webkit-text-security", "disc", "important");
 }}"""
+
+# During a takeover: is the focused field one for a password or code, and what
+# does it hold? Looks into same-site frames; "null" = it is in another site's.
+FOCUSED_FIELD_SCRIPT = f"""(() => {{
+  let doc = document, el = null;
+  for (;;) {{
+    el = doc.activeElement;
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    if (!el || !/^I?FRAME$/.test(el.tagName)) break;
+    doc = el.contentDocument;
+    if (!doc) return null;
+  }}
+  if (el?.tagName !== "INPUT") return {{secret: false, password: false}};
+  const hints = [el.name, el.id, el.autocomplete, el.placeholder,
+    el.getAttribute("aria-label")].join(" ");
+  const password = el.type === "password" || el.hasAttribute("{SECRET_ATTR}");
+  if (password) el.setAttribute("{SECRET_ATTR}", "");
+  const secret = password || /passw|otp|one.?time|code|\\bpin\\b|token|secret|2fa|mfa/i.test(hints);
+  return {{secret, password, value: secret ? el.value : ""}};
+}})()"""
+
+# After it: password fields the user typed into stay dots, even if shown.
+FINISH_TAKEOVER_SCRIPT = f"""(() => {{
+  const cover = (doc) => {{
+    for (const el of doc.querySelectorAll("[{SECRET_ATTR}]"))
+      el.style.setProperty("-webkit-text-security", "disc", "important");
+    for (const frame of doc.querySelectorAll("iframe"))
+      if (frame.contentDocument) cover(frame.contentDocument);
+  }};
+  cover(document);
+}})()"""

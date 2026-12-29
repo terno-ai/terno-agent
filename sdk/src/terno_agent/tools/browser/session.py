@@ -17,7 +17,7 @@ import logging
 import queue
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager
@@ -31,6 +31,7 @@ from terno_agent.tools.browser.drivers import driver_for
 from terno_agent.tools.browser.engine import BrowserEngine, BrowserLostError
 from terno_agent.tools.browser.limits import BrowserLimits
 from terno_agent.tools.browser.safety import SecretScrubber
+from terno_agent.tools.browser.takeover import TakeoverController
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,7 @@ class LocalBrowserSession:
         self.secrets = SecretScrubber()
         self._held_open = False
         self._hold_ended: float | None = None
+        self._takeover: TakeoverController | None = None
         self._queue: queue.Queue = queue.Queue()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -94,6 +96,11 @@ class LocalBrowserSession:
         if self.cancel_token is not None:
             self.cancel_token.check()
         self.limits.before(command, kwargs)
+        result = self._wait(command, self._submit(command, kwargs))
+        self.limits.after(command, result)
+        return result
+
+    def _submit(self, command: str, kwargs: dict[str, Any]) -> Future:
         future: Future = Future()
         while True:
             self._ensure_started()
@@ -101,10 +108,31 @@ class LocalBrowserSession:
                 # Not handed to a browser that is closing itself (idle/lost).
                 if not self._restartable:
                     self._queue.put((command, kwargs, future))
-                    break
-        result = self._wait(command, future)
-        self.limits.after(command, result)
-        return result
+                    return future
+
+    def takeover(
+        self, host: Callable[[TakeoverController], str | None]
+    ) -> tuple[str | None, dict[str, str]]:
+        """Let the user drive the browser while ``host`` runs (on this thread).
+        Returns its answer and where the browser ended up."""
+        if not self.started:
+            raise ToolError("Open the page first; the browser is not running.")
+        self.limits.before("takeover", {})
+        control = self._takeover = TakeoverController(self.secrets.remember)
+        started = time.monotonic()
+        with self.held_open():
+            future = self._submit("takeover", {"control": control})
+            # However it ends (lost browser, error), the host must notice.
+            future.add_done_callback(lambda _future: control.end())
+            control.wait_ready(self.config.navigation_timeout_s)  # the host shows the address
+            try:
+                answer = host(control)
+            finally:
+                control.end()
+                self.limits.exclude(time.monotonic() - started)
+            page = self._wait("takeover", future)
+        self.limits.after("takeover", page)
+        return answer, page
 
     def take_notes(self) -> list[str]:
         """Dialogs, new tabs and downloads since the last call."""
@@ -135,6 +163,8 @@ class LocalBrowserSession:
                 return
             self._closed = True
             thread = self._thread
+            if self._takeover is not None:
+                self._takeover.end()
         atexit.unregister(self.close)
         if thread is None:
             return

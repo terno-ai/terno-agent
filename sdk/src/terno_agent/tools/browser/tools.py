@@ -42,6 +42,15 @@ LOGIN_UNAVAILABLE = (
     "Secure sign-in is only available in the Terno web chat. Tell the user to run this "
     "request from the Terno web app; never ask for credentials in chat."
 )
+TAKEOVER_UNAVAILABLE = (
+    "Live browser takeover is only available in the Terno web chat. Tell the user to run "
+    "this request from the Terno web app; never ask for credentials in chat."
+)
+TAKEOVER_USE_LOGIN = (
+    "Live browser takeover isn't available here. If this is a sign-in form, use "
+    "browser_request_login; never ask for credentials in chat."
+)
+AFTER_TAKEOVER = "Take a snapshot before continuing the user's original task."
 _REF = {"type": "string", "description": "Element ref from browser_snapshot, e.g. 'e12'."}
 
 
@@ -259,6 +268,44 @@ class BrowserRequestLoginTool(_BrowserTool):
         )
 
 
+class BrowserRequestTakeoverTool(_BrowserTool):
+    name = "browser_request_takeover"
+    description = (
+        "Hand the live browser to the user for any login, sign-up, OAuth, 2FA or CAPTCHA "
+        "page. They act on it and hand it back; you see nothing meanwhile."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "reason": {"type": "string", "description": "What the user should do, in a sentence."}
+        },
+        "required": ["reason"],
+    }
+
+    def run(self, **kwargs: Any) -> str | ToolOutput:
+        config = getattr(self.session, "config", None)
+        ask = getattr(config, "on_takeover_request", None)
+        if ask is None:
+            has_card = getattr(config, "on_credentials_request", None) is not None
+            return TAKEOVER_USE_LOGIN if has_card else TAKEOVER_UNAVAILABLE
+        reason = _clip(_required(kwargs, "reason"), 300)
+
+        def host(control: Any) -> str | None:
+            try:
+                return ask(reason, control)
+            except Exception:
+                logger.exception("The browser takeover failed")
+                return None
+
+        answer, page = self.session.takeover(host)
+        # Notes (a download, say) stay queued: this result holds nothing else.
+        if answer != "done":
+            return "Takeover cancelled"
+        where = wrap_untrusted(self._scrub(f"User finished; now at {_login_page(page)}."))
+        # Our own instruction, so outside the page content the model must not obey.
+        return f"{where}\n{AFTER_TAKEOVER}"
+
+
 class BrowserPressTool(_BrowserTool):
     name = "browser_press"
     description = "Press a key or chord, e.g. 'Enter', 'Escape', 'Control+A'."
@@ -445,7 +492,8 @@ class BrowserWaitTool(_BrowserTool):
 
 _TOOL_CLASSES = (
     BrowserNavigateTool, BrowserSnapshotTool, BrowserGetTextTool, BrowserFindTool,
-    BrowserClickTool, BrowserTypeTool, BrowserRequestLoginTool, BrowserPressTool, BrowserScrollTool,
+    BrowserClickTool, BrowserTypeTool, BrowserRequestLoginTool, BrowserRequestTakeoverTool,
+    BrowserPressTool, BrowserScrollTool,
     BrowserSelectTool, BrowserHoverTool, BrowserScreenshotTool, BrowserTabsTool,
     BrowserConsoleTool, BrowserNetworkTool, BrowserEvalTool, BrowserWaitTool,
 )
@@ -463,7 +511,10 @@ def browser_skill() -> Skill:
 
 
 def browser_tools(session: BrowserSession) -> list[_BrowserTool]:
-    return [cls(session) for cls in _TOOL_CLASSES]
+    # The sign-in card is offered only where the host can show one.
+    has_card = session.config.on_credentials_request is not None
+    return [cls(session) for cls in _TOOL_CLASSES
+            if has_card or cls is not BrowserRequestLoginTool]
 
 
 # ----- helpers ------------------------------------------------------------ #
