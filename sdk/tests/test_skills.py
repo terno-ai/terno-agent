@@ -8,6 +8,7 @@ from terno_agent.core.messages import AssistantMessage
 from terno_agent.llm.base import LLMResponse
 from terno_agent.sdk import Agent
 from terno_agent.skills import ActivateSkillTool, Skill, discover_skills
+from terno_agent.skills.manager import _BUILTIN_SKILLS_DIR
 
 
 class _CapturingLLM:
@@ -107,6 +108,93 @@ def test_builtin_skills_are_available_by_default(tmp_path):
     ):
         assert name in catalog.skills
     assert "Explore, clean, summarize" in catalog.skills["data-analysis"].description
+
+
+def test_live_builtin_skills_keep_their_short_names(tmp_path):
+    allowlist = Config(llm_provider="terno", llm_api_key="test-key").skill_allowlist
+
+    catalog = discover_skills(tmp_path, include_user=False, allowlist=allowlist)
+
+    assert sorted(catalog.skills) == [
+        "data-exploration",
+        "data-visualization",
+        "interactive-dashboard-builder",
+        "predictive-analysis",
+    ]
+    assert {skill.domain for skill in catalog.skills.values()} == {"data"}
+    result = ActivateSkillTool(catalog).run(name="data-exploration")
+    assert '<skill_content name="data-exploration">' in result
+
+
+def test_every_builtin_skill_has_a_domain_and_a_unique_name(tmp_path):
+    catalog = discover_skills(tmp_path, include_user=False)
+
+    assert len(catalog.skills) == len(list(_BUILTIN_SKILLS_DIR.rglob("SKILL.md")))
+    assert all(skill.domain for skill in catalog.skills.values())
+    assert not [name for name in catalog.skills if "/" in name]
+    assert not catalog.diagnostics
+
+
+def test_discover_skills_reads_domain_folders_next_to_flat_ones(tmp_path):
+    root = tmp_path / ".agents" / "skills"
+    _write_skill(root / "finance" / "skills", "variance-analysis", "Explain variances.")
+    _write_skill(root, "docs", "Write docs.")
+    (root / "finance" / "README.md").write_text("Finance", encoding="utf-8")
+
+    catalog = discover_skills(tmp_path, include_builtin=False, include_user=False)
+
+    assert {name: skill.domain for name, skill in catalog.skills.items()} == {
+        "docs": "",
+        "variance-analysis": "finance",
+    }
+
+
+def test_same_skill_name_in_two_domains_keeps_both(tmp_path):
+    root = tmp_path / ".agents" / "skills"
+    _write_skill(root / "product" / "skills", "competitors", "Compare features.")
+    _write_skill(root / "sales" / "skills", "competitors", "Win deals.")
+
+    catalog = discover_skills(tmp_path, include_builtin=False, include_user=False)
+
+    assert list(catalog.skills) == ["product/competitors", "sales/competitors"]
+    assert "<name>sales/competitors</name>" in catalog.prompt_section()
+    assert '<skill_content name="sales/competitors">' in ActivateSkillTool(catalog).run(
+        name="sales/competitors"
+    )
+
+
+def test_allowlist_accepts_names_with_a_domain(tmp_path):
+    root = tmp_path / ".agents" / "skills"
+    _write_skill(root / "product" / "skills", "competitors", "Compare features.")
+    _write_skill(root / "sales" / "skills", "competitors", "Win deals.")
+
+    catalog = discover_skills(
+        tmp_path, include_builtin=False, include_user=False, allowlist=["sales/competitors"]
+    )
+
+    assert [(s.name, s.domain) for s in catalog.skills.values()] == [("competitors", "sales")]
+
+
+def test_discover_skills_reads_multi_line_descriptions(tmp_path):
+    skills = tmp_path / ".agents" / "skills"
+    for name, marker in (("folded", ">"), ("literal", "|-")):
+        (skills / name).mkdir(parents=True)
+        (skills / name / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: {marker}\n  Review contracts.\n\n"
+            "  Use when: a contract arrives.\nlicense: MIT\n---\n\nBody.\n",
+            encoding="utf-8",
+        )
+
+    catalog = discover_skills(tmp_path, include_builtin=False, include_user=False)
+
+    assert (
+        catalog.skills["folded"].description == "Review contracts. Use when: a contract arrives."
+    )
+    assert (
+        catalog.skills["literal"].description
+        == "Review contracts.\n\nUse when: a contract arrives."
+    )
+    assert all(skill.metadata["license"] == "MIT" for skill in catalog.skills.values())
 
 
 def test_project_skill_overrides_builtin(tmp_path):

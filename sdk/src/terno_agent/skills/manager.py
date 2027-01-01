@@ -10,11 +10,16 @@ from __future__ import annotations
 import html
 import os
 import re
-from dataclasses import dataclass, field
+import textwrap
+from collections import defaultdict
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 _SKILL_FILE = "SKILL.md"
+_DOMAIN_SKILLS_DIR = "skills"
+_IGNORED_DIRS = {".git", "node_modules", "__pycache__"}
+_BLOCK_SCALAR_RE = re.compile(r"^([>|])[+-]?$")
 _NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 _DEFAULT_PROJECT_DIRS = (".terno/skills", ".agents/skills", ".claude/skills")
 _DEFAULT_USER_DIRS = (".terno/skills", ".agents/skills", ".claude/skills")
@@ -28,6 +33,7 @@ class Skill:
     path: Path
     body: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    domain: str = ""
 
     @property
     def directory(self) -> Path:
@@ -82,13 +88,17 @@ def discover_skills(
 ) -> SkillCatalog:
     """Discover skills from built-in, user, project, and configured roots.
 
+    A root holds skills directly (``<skill>/SKILL.md``) or grouped by domain
+    (``<domain>/skills/<skill>/SKILL.md``). When two domains of one root use the
+    same skill name, both are named ``<domain>/<skill>``.
+
     Later roots override earlier roots, so project skills naturally shadow
     built-in and user skills with the same name.
 
-    If ``allowlist`` is provided (a non-empty collection of skill names), only
-    skills whose name appears in it are kept; every other discovered skill is
-    dropped so it never reaches the model. An empty/``None`` allowlist keeps all
-    discovered skills.
+    If ``allowlist`` is provided (a non-empty collection of skill names, with or
+    without the domain), only skills whose name appears in it are kept; every
+    other discovered skill is dropped so it never reaches the model. An
+    empty/``None`` allowlist keeps all discovered skills.
     """
     diagnostics: list[SkillDiagnostic] = []
     skills: dict[str, Skill] = {}
@@ -102,21 +112,24 @@ def discover_skills(
     ):
         if not root.is_dir():
             continue
-        for skill_file in _iter_skill_files(root):
+        found: list[Skill] = []
+        for skill_file, domain in _iter_skill_files(root):
             parsed = parse_skill_file(skill_file)
             if isinstance(parsed, SkillDiagnostic):
                 diagnostics.append(parsed)
                 continue
-            if allowed and parsed.name not in allowed:
+            if allowed and allowed.isdisjoint({parsed.name, f"{domain}/{parsed.name}"}):
                 continue
-            if parsed.name in skills:
+            found.append(replace(parsed, domain=domain))
+        for skill in _qualify_shared_names(found):
+            if skill.name in skills:
                 diagnostics.append(
                     SkillDiagnostic(
-                        skill_file,
-                        f"skill {parsed.name!r} shadows {skills[parsed.name].path}",
+                        skill.path,
+                        f"skill {skill.name!r} shadows {skills[skill.name].path}",
                     )
                 )
-            skills[parsed.name] = parsed
+            skills[skill.name] = skill
 
     return SkillCatalog(skills=skills, diagnostics=diagnostics)
 
@@ -165,15 +178,39 @@ def _dedupe_paths(paths: list[Path]) -> list[Path]:
     return deduped
 
 
-def _iter_skill_files(root: Path) -> list[Path]:
-    skill_files: list[Path] = []
-    for child in sorted(root.iterdir(), key=lambda p: p.name):
-        if child.name in {".git", "node_modules", "__pycache__"}:
+def _iter_skill_files(root: Path) -> list[tuple[Path, str]]:
+    skill_files: list[tuple[Path, str]] = []
+    for child in _skill_dirs(root):
+        if (child / _SKILL_FILE).is_file():
+            skill_files.append((child / _SKILL_FILE, ""))
             continue
-        skill_file = child / _SKILL_FILE
-        if child.is_dir() and skill_file.is_file():
-            skill_files.append(skill_file)
+        skill_files.extend(
+            (skill_dir / _SKILL_FILE, child.name)
+            for skill_dir in _skill_dirs(child / _DOMAIN_SKILLS_DIR)
+            if (skill_dir / _SKILL_FILE).is_file()
+        )
     return skill_files
+
+
+def _skill_dirs(root: Path) -> list[Path]:
+    if not root.is_dir():
+        return []
+    return sorted(
+        (p for p in root.iterdir() if p.is_dir() and p.name not in _IGNORED_DIRS),
+        key=lambda p: p.name,
+    )
+
+
+def _qualify_shared_names(skills: list[Skill]) -> list[Skill]:
+    domains: dict[str, set[str]] = defaultdict(set)
+    for skill in skills:
+        domains[skill.name].add(skill.domain)
+    return [
+        replace(skill, name=f"{skill.domain}/{skill.name}")
+        if skill.domain and len(domains[skill.name]) > 1
+        else skill
+        for skill in skills
+    ]
 
 
 def parse_skill_file(path: Path) -> Skill | SkillDiagnostic:
@@ -231,12 +268,16 @@ def _parse_simple_yaml(text: str) -> dict[str, Any]:
     """Parse the small YAML subset used by SKILL.md frontmatter.
 
     This deliberately avoids a new dependency. It supports top-level scalar
-    fields and one-level mappings, which covers the required fields and common
-    `metadata` usage.
+    fields, block scalars (``>`` and ``|``) and one-level mappings, which covers
+    the required fields and common `metadata` usage.
     """
     data: dict[str, Any] = {}
     current_map: str | None = None
-    for raw_line in text.splitlines():
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        raw_line = lines[index]
+        index += 1
         if not raw_line.strip() or raw_line.lstrip().startswith("#"):
             continue
         indent = len(raw_line) - len(raw_line.lstrip(" "))
@@ -253,12 +294,23 @@ def _parse_simple_yaml(text: str) -> dict[str, Any]:
         key, value = line.split(":", 1)
         key = key.strip()
         value = value.strip()
-        if value == "":
+        block = _BLOCK_SCALAR_RE.match(value)
+        if block:
+            start = index
+            while index < len(lines) and (not lines[index].strip() or lines[index][0] in " \t"):
+                index += 1
+            data[key] = _read_block_scalar(lines[start:index], folded=block[1] == ">")
+        elif value == "":
             data[key] = {}
             current_map = key
         else:
             data[key] = _unquote(value)
     return data
+
+
+def _read_block_scalar(lines: list[str], *, folded: bool) -> str:
+    text = textwrap.dedent("\n".join(lines)).strip()
+    return " ".join(text.split()) if folded else text
 
 
 def _unquote(value: str) -> str:

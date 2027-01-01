@@ -515,6 +515,17 @@ Built-in skills are available by default:
 | `sql-analysis` | analytical SQL, joins, cohorts, funnels |
 | `task-planning` | multi-step planning, milestones, risks |
 
+Terno's own skills are always grouped by domain:
+`<domain>/skills/<skill>/SKILL.md`, for example
+`finance/skills/variance-analysis/SKILL.md`. Use the same layout for a
+skill library of your own. The plain `<skill>/SKILL.md` layout is also read,
+because other tools store skills that way in `.claude/skills` and
+`.agents/skills`.
+
+Skills are activated by name, not by path. If two domains use the same skill
+name, the domain becomes part of both names: `finance/<skill>` and
+`sales/<skill>`.
+
 Custom discovery checks these roots, with later roots overriding earlier
 ones. That means project skills can replace built-in skills with the
 same name:
