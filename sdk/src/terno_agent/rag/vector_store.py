@@ -56,6 +56,10 @@ class VectorStore(Protocol):
         metadata: dict[str, Any] | None = None,
     ) -> None: ...
 
+    def upsert_many(
+        self, rows: list[tuple[str, str, list[float], dict[str, Any]]]
+    ) -> None: ...
+
     def delete(self, key: str) -> bool: ...
 
     def query(self, vector: list[float], k: int = 5) -> list[Hit]: ...
@@ -160,6 +164,14 @@ class FileVectorStore:
                 vector=list(vector),
                 metadata=dict(metadata or {}),
             )
+            self.flush()
+
+    def upsert_many(self, rows: list[tuple[str, str, list[float], dict[str, Any]]]) -> None:
+        if not rows:
+            return
+        with self._lock:
+            for key, text, vector, metadata in rows:
+                self._records[key] = VectorRecord(key, text, list(vector), dict(metadata))
             self.flush()
 
     def delete(self, key: str) -> bool:

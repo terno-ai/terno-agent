@@ -10,9 +10,12 @@ working directory, but get a caller-supplied system prompt.
 from __future__ import annotations
 
 import atexit
+import hashlib
 import importlib.util
+import re
 import sys
 from pathlib import Path
+from typing import Any
 
 from terno_agent.agents.base import AgentRun, BaseAgent
 from terno_agent.background import (
@@ -50,12 +53,20 @@ from terno_agent.memory.retriever import MemoryRetriever
 from terno_agent.memory.store import MemoryStore
 from terno_agent.memory.tools import SearchMemoryTool
 from terno_agent.prompts.prompt import SYSTEM_PROMPT
-from terno_agent.rag.embeddings import create_embedding_client
-from terno_agent.rag.vector_store import create_vector_store
+from terno_agent.rag.embeddings import EmbeddingClient, create_embedding_client
+from terno_agent.rag.vector_store import VectorStore, create_vector_store
 from terno_agent.sandbox.base import Sandbox
 from terno_agent.sandbox.factory import create_sandbox
 from terno_agent.sandbox.local import LocalSandbox
-from terno_agent.skills import ActivateSkillTool, Skill, SkillCatalog, discover_skills
+from terno_agent.skills import (
+    ActivateSkillTool,
+    SearchSkillsTool,
+    Skill,
+    SkillCatalog,
+    SkillSearch,
+    discover_skills,
+)
+from terno_agent.skills.search import search_prompt_section, shared_index
 from terno_agent.tools.ask_user import AskCallback, AskUserTool
 from terno_agent.tools.background import background_tools
 from terno_agent.tools.browser import (
@@ -95,6 +106,7 @@ from terno_agent.tools.web import WebFetchTool, WebSearchTool
 # Upper bound on run_python/bash output held in memory when a
 # ToolOutputLimiter is active; the limiter decides what the model sees.
 _RAW_OUTPUT_CAP = 2_000_000
+_SKILL_SEARCH_TIMEOUT_S = 10
 
 class TernoAgent(BaseAgent):
     name = "terno"
@@ -113,6 +125,7 @@ class TernoAgent(BaseAgent):
         sandbox: Sandbox | None = None,
         mcp_manager: McpManager | None = None,
         skill_catalog: SkillCatalog | None = None,
+        skill_search: SkillSearch | None = None,
         bash_timeout_s: int = 120,
         run_python_timeout_s: int = 30,
         max_iterations: int | None = None,
@@ -160,6 +173,7 @@ class TernoAgent(BaseAgent):
         self.sandbox = sandbox
         self.mcp_manager = mcp_manager
         self.skill_catalog = skill_catalog or SkillCatalog()
+        self.skill_search = skill_search
         self.memory_store = memory_store
         self.memory_retriever = memory_retriever
         self.memory_extractor = memory_extractor
@@ -283,8 +297,12 @@ class TernoAgent(BaseAgent):
             )
         activate_skill: ActivateSkillTool | None = None
         if self.skill_catalog.skills:
-            activate_skill = ActivateSkillTool(self.skill_catalog)
+            activate_skill = ActivateSkillTool(
+                self.skill_catalog, searchable=skill_search is not None
+            )
             tools.append(activate_skill)
+        if skill_search is not None:
+            tools.append(SearchSkillsTool(skill_search))
         # MCP tools are either sent in full (default) or deferred behind
         # ``tool_search`` when their schemas are large enough to be worth it:
         # the model then sees only their names until it loads them.
@@ -352,7 +370,9 @@ class TernoAgent(BaseAgent):
             else SYSTEM_PROMPT.format(session_dir=session_dir, file_suffix=file_suffix)
         )
 
-        prompt = _with_skill_catalog(base_prompt, self.skill_catalog)
+        prompt = _with_skill_catalog(
+            base_prompt, self.skill_catalog, searchable=skill_search is not None
+        )
         index = deferred_index(deferred)
         if index:
             prompt = f"{prompt}\n\n---\n{index}"
@@ -467,6 +487,14 @@ class TernoAgent(BaseAgent):
                 block = self.background.context_block()
             except Exception as exc:
                 _warn(f"could not list background tasks: {exc}")
+                block = ""
+            if block:
+                extra_context = block if not extra_context else f"{extra_context}\n\n---\n{block}"
+        if self.skill_search is not None:
+            try:
+                block = self.skill_search.context_block(task)
+            except Exception as exc:
+                _warn(f"could not search skills: {exc}")
                 block = ""
             if block:
                 extra_context = block if not extra_context else f"{extra_context}\n\n---\n{block}"
@@ -624,14 +652,17 @@ class TernoAgent(BaseAgent):
                 resolved_workdir,
                 include_builtin=config.skill_include_builtin,
                 include_user=config.skill_include_user,
+                include_project=config.skill_include_project,
                 extra_roots=[Path(p) for p in config.skill_paths],
                 allowlist=config.skill_allowlist,
+                unique_ids=config.skill_search,
             )
             if config.skills_enabled
             else SkillCatalog()
         )
         for skill in extra_skills or ():
             skill_catalog.skills[skill.name] = skill
+        skill_search = _build_skill_search(config, skill_catalog)
 
         summary_llm = llm
         if config.compaction_model and config.compaction_model != config.llm_model:
@@ -661,6 +692,7 @@ class TernoAgent(BaseAgent):
             sandbox=sandbox,
             mcp_manager=mcp_manager,
             skill_catalog=skill_catalog,
+            skill_search=skill_search,
             bash_timeout_s=bash_timeout_s,
             run_python_timeout_s=run_python_timeout_s,
             max_iterations=max_iterations,
@@ -737,6 +769,63 @@ def _build_tool_output_limiter(
     )
 
 
+def _build_embedder(config: Config, **options: Any) -> EmbeddingClient:
+    if config.embedding_provider == "terno":
+        if config.llm_provider != "terno":
+            raise ConfigError("embedding_provider 'terno' needs llm_provider 'terno'.")
+        return create_embedding_client(
+            "terno",
+            api_key=config.llm_api_key,
+            provisioner_url=config.provisioner_url or None,
+            app_version=config.app_version or None,
+            request_source=config.request_source or None,
+            **options,
+        )
+    embedding_key = config.embedding_api_key
+    if not embedding_key and config.llm_provider == "openai":
+        embedding_key = config.llm_api_key
+    return create_embedding_client(
+        provider=config.embedding_provider,
+        api_key=embedding_key,
+        model=config.embedding_model,
+        **options,
+    )
+
+
+def _build_skill_search(config: Config, catalog: SkillCatalog) -> SkillSearch | None:
+    library = {i: s for i, s in catalog.skills.items() if s.in_library}
+    if not config.skill_search or not library:
+        return None
+    try:
+        embedder = _build_embedder(config, timeout=_SKILL_SEARCH_TIMEOUT_S)
+    except Exception as exc:
+        _warn(f"skill search uses keywords only, could not build embedding client: {exc}")
+        embedder = None
+    model = re.sub(r"[^a-z0-9]+", "_", embedder.model.lower()) if embedder else "keywords"
+    dimensions = embedder.dimensions if embedder else 0
+    collection = f"{config.milvus_skill_collection}_{model}"
+    scope = repr((config.skill_include_builtin, config.skill_paths, sorted(config.skill_allowlist)))
+    digest = hashlib.sha256(scope.encode()).hexdigest()[:12]
+    path = Path.home() / ".terno" / "skill_index" / f"{model}-{digest}.jsonl"
+
+    def open_store() -> VectorStore:
+        return create_vector_store(
+            config.vector_backend,
+            path=path,
+            dimensions=dimensions,
+            uri=config.milvus_uri,
+            token=config.milvus_token,
+            collection=collection,
+        )
+
+    location = (config.vector_backend, config.milvus_uri, collection, str(path))
+    return SkillSearch(
+        shared_index(location, library, open_store),
+        embedder,
+        top_k=config.skill_search_top_k,
+    )
+
+
 def _build_memory(
     config: Config,
     llm: LLMClient,
@@ -753,15 +842,8 @@ def _build_memory(
     """
     if not config.memory_enabled:
         return (None, None, None)
-    embedding_key = config.embedding_api_key
-    if not embedding_key and config.llm_provider == "openai":
-        embedding_key = config.llm_api_key
     try:
-        embedder = create_embedding_client(
-            provider=config.embedding_provider,
-            api_key=embedding_key,
-            model=config.embedding_model,
-        )
+        embedder = _build_embedder(config)
     except Exception as exc:
         print(
             f"warning: memory disabled — could not build embedding client: {exc}",
@@ -833,8 +915,10 @@ def _build_memory_context(
     )
 
 
-def _with_skill_catalog(system_prompt: str, catalog: SkillCatalog) -> str:
-    section = catalog.prompt_section()
+def _with_skill_catalog(
+    system_prompt: str, catalog: SkillCatalog, *, searchable: bool = False
+) -> str:
+    section = search_prompt_section(catalog) if searchable else catalog.prompt_section()
     if not section:
         return system_prompt
     return f"{system_prompt}\n\n---\n{section}"

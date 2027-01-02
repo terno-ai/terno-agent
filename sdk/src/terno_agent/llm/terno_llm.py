@@ -348,6 +348,13 @@ class TernoLLMClient:
                     # Skip a malformed line rather than aborting the stream.
                     continue
 
+    def embed_text(self, text: str) -> list[float]:
+        data = self._call_provisioner({"type": "generate_vector", "prompt": text})
+        vector = data.get("embedding")
+        if not vector:
+            raise ProvisionerError.from_response(data)
+        return list(vector)
+
     def _call_provisioner(self, payload: dict[str, Any]) -> dict[str, Any]:
         body = json.dumps({**payload, "api_key": self.api_key}).encode("utf-8")
         request = urllib.request.Request(

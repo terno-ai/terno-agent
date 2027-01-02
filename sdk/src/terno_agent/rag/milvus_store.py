@@ -99,17 +99,25 @@ class MilvusVectorStore:
         vector: list[float],
         metadata: dict[str, Any] | None = None,
     ) -> None:
-        row = {
-            "key": key,
-            "vector": list(vector),
-            "text": text,
-            "metadata": json.dumps(metadata or {}),
-        }
+        self.upsert_many([(key, text, vector, metadata or {})])
+
+    def upsert_many(self, rows: list[tuple[str, str, list[float], dict[str, Any]]]) -> None:
+        if not rows:
+            return
+        data = [
+            {
+                "key": key,
+                "vector": list(vector),
+                "text": text,
+                "metadata": json.dumps(metadata),
+            }
+            for key, text, vector, metadata in rows
+        ]
         with self._lock:
             try:
-                self._client.upsert(self.collection, data=[row])
+                self._client.upsert(self.collection, data=data)
             except Exception as exc:
-                raise MilvusError(f"upsert failed for {key!r}: {exc}") from exc
+                raise MilvusError(f"upsert failed for {rows[0][0]!r}: {exc}") from exc
 
     def delete(self, key: str) -> bool:
         with self._lock:

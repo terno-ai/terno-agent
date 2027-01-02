@@ -252,12 +252,16 @@ class Config:
     # the SDK's generic builtins mixed in.
     skill_include_builtin: bool = True
     skill_include_user: bool = True
+    skill_include_project: bool = True
     # Optional allowlist of skill names. When non-empty, only these skills are
     # discovered/exposed to the model; every other skill is dropped. Empty means
     # "expose all discovered skills".
     skill_allowlist: list[str] = field(
         default_factory=lambda: ["data-visualization", "interactive-dashboard-builder", "predictive-analysis", "data-exploration"]
     )
+    skill_search: bool = False
+    skill_search_top_k: int = 5
+    milvus_skill_collection: str = "terno_skills"
     # ----- memory ---------------------------------------------------------- #
     memory_enabled: bool = True
     memory_top_k: int = 5
@@ -407,11 +411,17 @@ class Config:
             not in {"false", "0", "no", "off"},
             skill_include_user=skill_include_user_raw
             not in {"false", "0", "no", "off"},
+            skill_include_project=os.getenv("TERNO_SKILL_INCLUDE_PROJECT", "true").lower()
+            not in {"false", "0", "no", "off"},
             skill_allowlist=[
                 name.strip()
                 for name in skill_allowlist_raw.split(",")
                 if name.strip()
             ],
+            skill_search=os.getenv("TERNO_SKILL_SEARCH", "false").lower()
+            not in {"false", "0", "no", "off", ""},
+            skill_search_top_k=int(os.getenv("TERNO_SKILL_SEARCH_TOP_K", "5")),
+            milvus_skill_collection=os.getenv("TERNO_MILVUS_SKILL_COLLECTION", "terno_skills"),
             memory_enabled=memory_enabled_raw not in {"false", "0", "no", "off"},
             file_memory_enabled=file_memory_enabled_raw
             not in {"false", "0", "no", "off"},
@@ -521,6 +531,9 @@ class Config:
             f"skill_paths        = {os.pathsep.join(self.skill_paths) or '(auto-discover)'}\n"
             f"skill_include_builtin = {self.skill_include_builtin}\n"
             f"skill_include_user = {self.skill_include_user}\n"
+            f"skill_include_project = {self.skill_include_project}\n"
+            f"skill_search       = {self.skill_search}\n"
+            f"skill_search_top_k = {self.skill_search_top_k}\n"
             f"skill_allowlist    = {', '.join(self.skill_allowlist) or '(all)'}\n"
             f"memory_enabled     = {self.memory_enabled}\n"
             f"memory_top_k       = {self.memory_top_k}\n"

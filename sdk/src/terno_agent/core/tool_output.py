@@ -36,7 +36,7 @@ DEFAULT_OUTPUT_DIR = ".terno/tool_outputs"
 
 # Their output must reach the model whole: a skill body is instructions, and
 # ask_user returns the user's own answers.
-_EXEMPT_TOOLS = frozenset({"activate_skill", "ask_user"})
+_EXEMPT_TOOLS = frozenset({"activate_skill", "ask_user", "search_skills"})
 
 # Their output is already a file the model chose a slice of; saving it again
 # would only make a second copy. Over budget they are cut and pointed back at

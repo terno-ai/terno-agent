@@ -24,6 +24,10 @@ _NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 _DEFAULT_PROJECT_DIRS = (".terno/skills", ".agents/skills", ".claude/skills")
 _DEFAULT_USER_DIRS = (".terno/skills", ".agents/skills", ".claude/skills")
 _BUILTIN_SKILLS_DIR = Path(__file__).parent / "builtin"
+_BUILTIN_SOURCE = "terno"
+_USER_SOURCE = "user"
+_WORKSPACE_SOURCE = "workspace"
+_PERSONAL_SOURCES = frozenset({_USER_SOURCE, _WORKSPACE_SOURCE})
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,10 +38,21 @@ class Skill:
     body: str
     metadata: dict[str, Any] = field(default_factory=dict)
     domain: str = ""
+    source: str = ""
 
     @property
     def directory(self) -> Path:
         return self.path.parent
+
+    @property
+    def id(self) -> str:
+        if not self.source:
+            return self.name
+        return "/".join(part for part in (self.source, self.domain, self.directory.name) if part)
+
+    @property
+    def in_library(self) -> bool:
+        return bool(self.source) and self.source not in _PERSONAL_SOURCES
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,13 +78,17 @@ class SkillCatalog:
             "skill name before proceeding. After activation, follow the skill instructions",
             "and load any referenced files only when needed.",
             "",
-            "<available_skills>",
+            self.listing(),
         ]
-        for skill in sorted(self.skills.values(), key=lambda s: s.name):
+        return "\n".join(lines)
+
+    def listing(self) -> str:
+        lines = ["<available_skills>"]
+        for name, skill in sorted(self.skills.items()):
             lines.extend(
                 [
                     "  <skill>",
-                    f"    <name>{html.escape(skill.name)}</name>",
+                    f"    <name>{html.escape(name)}</name>",
                     f"    <description>{html.escape(skill.description)}</description>",
                     "  </skill>",
                 ]
@@ -77,14 +96,25 @@ class SkillCatalog:
         lines.append("</available_skills>")
         return "\n".join(lines)
 
+    def matches(self, name: str) -> list[str]:
+        if name in self.skills:
+            return [name]
+        return sorted(
+            key
+            for key, skill in self.skills.items()
+            if name in (skill.name, f"{skill.domain}/{skill.name}")
+        )
+
 
 def discover_skills(
     workdir: Path,
     *,
     include_builtin: bool = True,
     include_user: bool = True,
+    include_project: bool = True,
     extra_roots: list[Path] | None = None,
     allowlist: list[str] | set[str] | None = None,
+    unique_ids: bool = False,
 ) -> SkillCatalog:
     """Discover skills from built-in, user, project, and configured roots.
 
@@ -95,8 +125,11 @@ def discover_skills(
     Later roots override earlier roots, so project skills naturally shadow
     built-in and user skills with the same name.
 
+    With ``unique_ids`` the catalog is keyed by :attr:`Skill.id` instead, so
+    skills from different sources never shadow each other.
+
     If ``allowlist`` is provided (a non-empty collection of skill names, with or
-    without the domain), only skills whose name appears in it are kept; every
+    without the domain, or ids), only skills whose name appears in it are kept; every
     other discovered skill is dropped so it never reaches the model. An
     empty/``None`` allowlist keeps all discovered skills.
     """
@@ -104,10 +137,11 @@ def discover_skills(
     skills: dict[str, Skill] = {}
     allowed = {name for name in (allowlist or ()) if name}
 
-    for root in _ordered_skill_roots(
+    for root, source in _ordered_skill_roots(
         workdir,
         include_builtin=include_builtin,
         include_user=include_user,
+        include_project=include_project,
         extra_roots=extra_roots,
     ):
         if not root.is_dir():
@@ -118,18 +152,17 @@ def discover_skills(
             if isinstance(parsed, SkillDiagnostic):
                 diagnostics.append(parsed)
                 continue
-            if allowed and allowed.isdisjoint({parsed.name, f"{domain}/{parsed.name}"}):
+            skill = replace(parsed, domain=domain, source=source)
+            if allowed and allowed.isdisjoint({skill.name, f"{domain}/{skill.name}", skill.id}):
                 continue
-            found.append(replace(parsed, domain=domain))
-        for skill in _qualify_shared_names(found):
-            if skill.name in skills:
+            found.append(skill)
+        for skill in found if unique_ids else _qualify_shared_names(found):
+            key = skill.id if unique_ids else skill.name
+            if key in skills:
                 diagnostics.append(
-                    SkillDiagnostic(
-                        skill.path,
-                        f"skill {skill.name!r} shadows {skills[skill.name].path}",
-                    )
+                    SkillDiagnostic(skill.path, f"skill {key!r} shadows {skills[key].path}")
                 )
-            skills[skill.name] = skill
+            skills[key] = skill
 
     return SkillCatalog(skills=skills, diagnostics=diagnostics)
 
@@ -139,21 +172,36 @@ def _ordered_skill_roots(
     *,
     include_builtin: bool,
     include_user: bool,
+    include_project: bool,
     extra_roots: list[Path] | None,
-) -> list[Path]:
-    roots: list[Path] = []
+) -> list[tuple[Path, str]]:
+    roots: list[tuple[Path, str]] = []
     if include_builtin:
-        roots.append(_BUILTIN_SKILLS_DIR)
+        roots.append((_BUILTIN_SKILLS_DIR, _BUILTIN_SOURCE))
     if include_user:
         home = Path.home()
-        roots.extend(home / rel for rel in _DEFAULT_USER_DIRS)
+        roots.extend((home / rel, _USER_SOURCE) for rel in _DEFAULT_USER_DIRS)
 
-    ancestors = list(_project_ancestors(workdir.resolve()))
-    for base in reversed(ancestors):
-        roots.extend(base / rel for rel in _DEFAULT_PROJECT_DIRS)
+    if include_project:
+        for base in reversed(_project_ancestors(workdir.resolve())):
+            roots.extend((base / rel, _WORKSPACE_SOURCE) for rel in _DEFAULT_PROJECT_DIRS)
 
-    roots.extend(extra_roots or [])
-    return _dedupe_paths(roots)
+    taken = {_BUILTIN_SOURCE, *_PERSONAL_SOURCES}
+    for root in extra_roots or []:
+        source = _source_name(root, taken)
+        taken.add(source)
+        roots.append((root, source))
+    return _dedupe_roots(roots)
+
+
+def _source_name(root: Path, taken: set[str]) -> str:
+    resolved = root.expanduser().resolve()
+    folder = resolved.parent if resolved.name == _DOMAIN_SKILLS_DIR else resolved
+    base = re.sub(r"[^a-z0-9]+", "-", folder.name.lower()).strip("-") or "extra"
+    name, n = base, 2
+    while name in taken:
+        name, n = f"{base}-{n}", n + 1
+    return name
 
 
 def _project_ancestors(workdir: Path) -> list[Path]:
@@ -167,15 +215,11 @@ def _project_ancestors(workdir: Path) -> list[Path]:
     return ancestors
 
 
-def _dedupe_paths(paths: list[Path]) -> list[Path]:
-    seen: set[Path] = set()
-    deduped: list[Path] = []
-    for path in paths:
-        resolved = path.expanduser().resolve()
-        if resolved not in seen:
-            seen.add(resolved)
-            deduped.append(resolved)
-    return deduped
+def _dedupe_roots(roots: list[tuple[Path, str]]) -> list[tuple[Path, str]]:
+    deduped: dict[Path, str] = {}
+    for path, source in roots:
+        deduped.setdefault(path.expanduser().resolve(), source)
+    return list(deduped.items())
 
 
 def _iter_skill_files(root: Path) -> list[tuple[Path, str]]:

@@ -14,8 +14,15 @@ logger = logging.getLogger(__name__)
 
 
 class ActivateSkillTool:
-    def __init__(self, catalog: SkillCatalog, *, max_resources: int = 50) -> None:
+    def __init__(
+        self,
+        catalog: SkillCatalog,
+        *,
+        max_resources: int = 50,
+        searchable: bool = False,
+    ) -> None:
         self.catalog = catalog
+        self.searchable = searchable
         self.max_resources = max_resources
         # Set by the agent after construction (as for ``tool_search``), so a
         # skill whose frontmatter has ``tools: server:<name>`` loads those
@@ -24,6 +31,21 @@ class ActivateSkillTool:
 
     @property
     def schema(self) -> ToolSchema:
+        if self.searchable:
+            return ToolSchema(
+                name="activate_skill",
+                description=(
+                    "Load the full instructions of an Agent Skill. Pass the id "
+                    "exactly as it was shown to you."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "Id of the skill."}
+                    },
+                    "required": ["name"],
+                },
+            )
         names = sorted(self.catalog.skills)
         return ToolSchema(
             name="activate_skill",
@@ -46,14 +68,24 @@ class ActivateSkillTool:
 
     def run(self, **kwargs: Any) -> str:
         name = str(kwargs.get("name") or "").strip()
-        skill = self.catalog.skills.get(name)
-        if skill is None:
+        matches = self.catalog.matches(name)
+        if len(matches) > 1:
+            options = "\n".join(
+                f"- {key}: {self.catalog.skills[key].description}" for key in matches
+            )
+            raise ToolError(f"Several skills are called {name}. Pass one of these ids:\n{options}")
+        if not matches:
+            if self.searchable:
+                raise ToolError(f"Unknown skill: {name}. Use search_skills to find one.")
             available = ", ".join(sorted(self.catalog.skills)) or "(none)"
             raise ToolError(f"Unknown skill: {name}. Available skills: {available}")
+        skill = self.catalog.skills[matches[0]]
 
-        logger.info("activate_skill tool called: name=%r", name)
+        logger.info("activate_skill tool called: name=%r", matches[0])
 
-        content = _format_skill_content(skill, max_resources=self.max_resources)
+        content = _format_skill_content(
+            matches[0], skill, max_resources=self.max_resources
+        )
         loaded = self._load_skill_tools(skill)
         if loaded:
             content += f"\nTools now available: {', '.join(loaded)}"
@@ -71,10 +103,10 @@ class ActivateSkillTool:
         return [tool.schema.name for tool in self.agent.load_tools(names)]
 
 
-def _format_skill_content(skill: Skill, *, max_resources: int) -> str:
+def _format_skill_content(name: str, skill: Skill, *, max_resources: int) -> str:
     resources = _list_resources(skill.directory, max_resources=max_resources)
     lines = [
-        f'<skill_content name="{skill.name}">',
+        f'<skill_content name="{name}">',
         skill.body,
         "",
         f"Skill directory: {skill.directory}",

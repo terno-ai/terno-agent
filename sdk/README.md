@@ -545,6 +545,41 @@ Set `TERNO_SKILLS_ENABLED=false` to disable skills for a session. The
 implementation is provider-neutral: skills are just prompt context plus
 a normal tool call, so they work with both `anthropic` and `openai`.
 
+### Searching a large skill library
+
+Listing every skill in the prompt stops working after a few dozen. With
+`TERNO_SKILL_SEARCH=true` no library skill is listed. Instead, on every user
+message Terno finds the skills closest to it and attaches their ids and
+descriptions to that message. The model may activate one, ignore them, or call
+`search_skills` with a better query.
+
+```bash
+TERNO_SKILL_SEARCH=true
+TERNO_SKILL_ALLOWLIST=            # empty = search every installed skill
+TERNO_SKILL_SEARCH_TOP_K=5
+TERNO_MILVUS_SKILL_COLLECTION=terno_skills
+```
+
+- Each skill has an id, `<source>/<domain>/<folder>`, so skills from different
+  sources can share a name: `terno/data/data-exploration`. The source is
+  `terno` for built-in skills and the folder name for each `TERNO_SKILL_PATHS`
+  entry.
+- Names and descriptions are embedded once, in the background, using the
+  `TERNO_EMBEDDING_*` and `TERNO_VECTOR_BACKEND` settings. Later starts embed
+  only new and changed skills. The `file` backend keeps the index in
+  `~/.terno/skill_index/`; use `milvus` for thousands of skills.
+- Until the index is ready, or if the embedding service fails, keyword ranking
+  is used.
+- Skills from your home folder, from the working folder, and `extra_skills`
+  passed by a host are not embedded. They stay listed in the prompt.
+- With `TERNO_EMBEDDING_PROVIDER=terno`, embeddings go through the Terno
+  provisioner, using the same key as the LLM.
+
+Set `TERNO_SKILL_INCLUDE_PROJECT=false` when the working folder holds files
+that users upload, so that skills inside them are not loaded.
+
+### Using only your own skills
+
 A host embedding the SDK with its own curated skill set can drop the
 SDK's generic built-ins and user-home roots entirely, keeping only its
 own `skill_paths`:

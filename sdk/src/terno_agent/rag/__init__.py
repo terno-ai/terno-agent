@@ -7,6 +7,7 @@ This package is independent of `memory/`; it is meant to be reusable
 from terno_agent.rag.embeddings import (
     EmbeddingClient,
     OpenAIEmbeddingClient,
+    TernoEmbeddingClient,
     create_embedding_client,
 )
 from terno_agent.rag.milvus_store import MilvusVectorStore
@@ -25,6 +26,7 @@ __all__ = [
     "MilvusVectorStore",
     "OpenAIEmbeddingClient",
     "Retriever",
+    "TernoEmbeddingClient",
     "VectorStore",
     "create_embedding_client",
     "create_vector_store",

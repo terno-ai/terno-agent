@@ -47,6 +47,7 @@ DEFAULT_ALWAYS_ALLOW_TOOLS: frozenset[str] = frozenset(
         "web_search",
         "ask_user",
         "activate_skill",
+        "search_skills",
     }
 )
 
